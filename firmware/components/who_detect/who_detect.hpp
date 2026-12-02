@@ -12,6 +12,7 @@ public:
         std::list<dl::detect::result_t> det_res;
         int64_t timestamp;
         dl::image::img_t img;
+        int64_t inference_us = 0;
     } result_t;
 
     WhoDetect(const std::string &name, frame_cap::WhoFrameCapNode *frame_cap_node);

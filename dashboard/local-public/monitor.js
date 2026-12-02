@@ -68,6 +68,10 @@
     lastReading = p;
     lastSeen = Date.now();
     $('power-save').disabled = saving || p.preparing;
+    $('power-edit').disabled = saving || p.preparing || !available;
+    $('power-status').textContent = available
+      ? (p.enabled ? 'PIR + deep sleep' : 'Sempre ligado') + (p.preparing ? ' · Preparando sono' : '')
+      : 'Modo indisponível';
     if (!modeDirty) $('power-mode').value = p.enabled ? 'pir' : 'continuous';
     if (!available) {
       offline = true;
@@ -143,6 +147,10 @@
     available = false;
     root.dataset.state = 'offline';
     $('power-save').disabled = true;
+    $('power-edit').disabled = true;
+    $('power-status').textContent = lastReading
+      ? (lastReading.enabled ? 'PIR + deep sleep' : 'Sempre ligado') + ' · Última leitura; ESP sem resposta'
+      : 'Sem resposta da ESP';
     $('monitor-connection').textContent = 'Sem resposta da ESP';
     $('monitor-explanation').textContent = 'Pode ser sono, troca de IP, falta de energia ou perda do Wi-Fi. Aguardando reconexão; os valores abaixo são da última leitura.';
     $('monitor-updated').textContent = lastSeen ? 'Última resposta às ' + time(lastSeen) : 'Nenhuma leitura recebida';
@@ -164,17 +172,65 @@
     append('Acompanhamento sem vídeo iniciado. Contagens e tempos da ESP foram preservados.');
     poll();
   });
+  function closePowerEditor() {
+    if (saving) return;
+    modeDirty = false;
+    if (lastReading) $('power-mode').value = lastReading.enabled ? 'pir' : 'continuous';
+    $('power-form').hidden = true;
+    $('power-edit').setAttribute('aria-expanded', 'false');
+    $('power-edit').focus();
+  }
+  $('power-edit').addEventListener('click', () => {
+    if (!$('power-form').hidden) { closePowerEditor(); return; }
+    message('power-message', '');
+    $('power-form').hidden = false;
+    $('power-edit').setAttribute('aria-expanded', 'true');
+    $('power-mode').focus();
+  });
+  $('power-cancel').addEventListener('click', closePowerEditor);
+  $('power-form').addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closePowerEditor();
+  });
   $('power-mode').addEventListener('change', () => { modeDirty = true; });
   $('power-form').addEventListener('submit', async (event) => {
     event.preventDefault();
-    if (saving) return;
+    if (saving || !available || offline || lastReading?.preparing) return;
+    const requestedMode = $('power-mode').value === 'pir';
+    const savedMessage = requestedMode ? 'PIR + deep sleep salvo na ESP.' : 'Sempre ligado salvo na ESP. O deep sleep está desativado.';
     saving = true; $('power-save').disabled = true;
+    $('power-save').textContent = 'Salvando…';
+    $('power-cancel').disabled = true;
+    $('power-mode').disabled = true;
+    $('power-edit').disabled = true;
     try {
-      const p = await post('/api/monitor', { enabled: $('power-mode').value === 'pir' });
+      const p = await post('/api/monitor', { enabled: requestedMode }, 30000);
       modeDirty = false; render(p);
-      message('power-message', p.enabled ? 'Modo com sensor salvo. Os tempos não foram alterados.' : 'Modo contínuo salvo. A ESP não entrará em deep sleep.');
-    } catch (error) { message('power-message', error.message, true); }
-    finally { saving = false; $('power-save').disabled = !available || offline || !!lastReading?.preparing; }
+      message('power-message', savedMessage);
+    } catch (error) {
+      // A timeout can occur after NVS was committed. Read back before reporting failure; never resend the write automatically.
+      if (['TimeoutError', 'AbortError', 'TypeError'].includes(error.name)) {
+        try {
+          const response = await apiFetch('/api/monitor', { signal: AbortSignal.timeout(5000) });
+          if (response.ok) {
+            const p = await response.json();
+            render(p);
+            if (p.enabled === requestedMode) {
+              modeDirty = false; render(p);
+              message('power-message', savedMessage);
+              return;
+            }
+          }
+        } catch {}
+        message('power-message', 'A gravação não foi confirmada. Confira o modo exibido quando a ESP responder novamente.', true);
+      } else message('power-message', error.message, true);
+    }
+    finally {
+      saving = false;
+      $('power-save').textContent = 'Salvar modo';
+      $('power-cancel').disabled = false;
+      $('power-mode').disabled = false;
+      $('power-save').disabled = $('power-edit').disabled = !available || offline || !!lastReading?.preparing;
+    }
   });
   $('monitor-download').addEventListener('click', () => {
     const header = 'Monitor de campo — ' + new Date().toLocaleString('pt-BR') + '\n'

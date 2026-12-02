@@ -1,29 +1,14 @@
 ...@_tema
-titulo: Arquitetura e interfaces do hardware
+titulo: Diagrama de blocos do hardware
 direction: right
 
-fonte: "Alimentação\n5 V" {class: bloco; left: 0; top: 820; width: 300; height: 100}
-pir: "PIR HC-SR501\nAlimentado durante o sono" {class: bloco; left: 0; top: 180; width: 300; height: 100}
-placa: Freenove ESP32-S3 {
-  class: grupo
-  direction: right
-  left: 620
-  top: 0
-  width: 1080
-  height: 1030
-  mcu: "ESP32-S3\nCPU, GPIO, RTC e Wi-Fi" {class: destaque; left: 600; top: 420; width: 370; height: 140}
-  memorias: "Flash 8 MB / PSRAM 8 MB\nFirmware, NVS e buffers" {class: bloco; left: 600; top: 70; width: 370; height: 110}
-  camera: "Câmera GC0308\n320 × 240 / RGB565" {class: bloco; left: 50; top: 220; width: 300; height: 110}
-  cartao: "Slot microSD\nFAT/FAT32" {class: bloco; shape: cylinder; left: 600; top: 790; width: 370; height: 110}
-  mcu <-> memorias: Barramentos do módulo
-  camera -> mcu: "DVP de 8 bits\nVSYNC6 / HREF7 / PCLK13"
-  mcu -> camera: "SCCB / I²C: SDA4, SCL5\nXCLK15: 20 MHz"
-  mcu <-> cartao: "SDMMC de 1 bit / DMA\nCMD38, CLK39, D0=40"
-}
-roteador: "Roteador do parque\nRede e internet" {class: bloco; left: 2100; top: 420; width: 320; height: 140}
-celular: "Celular ou notebook\nAjustes e dashboard" {class: bloco; left: 2100; top: 820; width: 320; height: 140}
-fonte -> placa: Alimentação da placa
-fonte -> pir: 5 V / GND comum
-pir -> placa.mcu: OUT de 3,3 V / GPIO1 / EXT0
-placa.mcu <-> roteador: Wi-Fi 2,4 GHz
-roteador <-> celular: Rede local e internet
+pir: "PIR HC-SR501\nSensor de movimento" {class: bloco; left: 540; top: 0; width: 280; height: 82}
+camera: "Câmera GC0308\nCaptura de imagens" {class: bloco; left: 0; top: 172; width: 280; height: 94}
+placa: "Placa Freenove ESP32-S3\nProcessamento e contagem" {class: destaque; left: 510; top: 157; width: 340; height: 124}
+cartao: "Cartão microSD\nHistórico local" {class: bloco; left: 1080; top: 172; width: 255; height: 94}
+fonte: "Fonte USB\nAlimentação do conjunto" {class: bloco; left: 515; top: 355; width: 330; height: 82}
+
+pir -> placa: Sinal de movimento
+camera -> placa: Imagens do acesso
+placa <-> cartao: Registros de passagem
+fonte -> placa: Alimentação

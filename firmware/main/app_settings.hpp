@@ -6,6 +6,9 @@
 
 // All application deadlines use monotonic milliseconds, not the network clock
 namespace park::settings {
+    // Pedestrian detector confidence, aligned with the reference PC tests.
+    inline constexpr float detection_score_threshold = .55f;
+
     // Startup stabilization and inactivity policy. Kconfig seconds are converted to the units needed by callers
     // periodic_sleep_us is the exception to the millisecond naming convention: the hardware wake timer takes microseconds
     // Minimum startup grace after a cold boot before inactivity can permit sleep

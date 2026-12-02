@@ -4,6 +4,7 @@
 #include "who_detect.hpp"
 #include "counting_core.hpp"
 #include <string>
+#include <utility>
 
 // Value copy shared with preview/history/status code, it does not expose the live counter or its mutex
 struct CountSnapshot {
@@ -30,9 +31,8 @@ void visitor_counter_freeze(bool frozen);
 // Synchronously persists pending totals/calibration and checks that the saved revision is still current
 bool visitor_counter_flush();
 
-// Restore a persisted journal floor without discarding crossings since this boot
-// Merges a larger persisted floor while preserving movement detected since this boot
-void visitor_counter_restore(uint64_t entries, uint64_t exits);
+// Restores the journal floor and returns the entries and exits added to the live counter.
+std::pair<uint64_t, uint64_t> visitor_counter_restore(uint64_t entries, uint64_t exits);
 
 // Processes one detector result and returns a snapshot with IDs mapped to the original detection order
 CountSnapshot visitor_counter_update(const who::detect::WhoDetect::result_t &result);

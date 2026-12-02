@@ -1,7 +1,9 @@
+#include "detection_observations.hpp"
 // Connects detection to the counter and preserves totals and calibration in NVS
 
 #include "visitor_counter.hpp"
 #include "app_settings.hpp"
+#include "park_history.hpp"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -186,9 +188,9 @@ CountSnapshot visitor_counter_snapshot() {
 
 
 // Adds the journal totals missing from the loaded NVS floor, preserving passages already counted this boot
-void visitor_counter_restore(uint64_t entries, uint64_t exits) {
+std::pair<uint64_t, uint64_t> visitor_counter_restore(uint64_t entries, uint64_t exits) {
     if(!counter_mutex)
-        return;
+        return {};
 
     xSemaphoreTake(counter_mutex, portMAX_DELAY);
     const auto missing_entries = entries > loaded_entries ? entries - loaded_entries:0;
@@ -204,6 +206,7 @@ void visitor_counter_restore(uint64_t entries, uint64_t exits) {
     loaded_entries = counter.entries;
     loaded_exits   = counter.exits;
     xSemaphoreGive(counter_mutex);
+    return {missing_entries, missing_exits};
 }
 
 
@@ -214,37 +217,19 @@ CountSnapshot visitor_counter_update(const who::detect::WhoDetect::result_t &res
 
     park::Observation observations[park::capacity];
     int detection_indices[park::capacity];
-    int observation_count = 0, detection_index = 0;
-
-    // 1. Filter detections by capacity, confidence, image dimensions, and valid box coordinates
-    for(const auto &detection : result.det_res) {
-        if(detection_index >= park::capacity)
-            break;
-
-        if(detection.box.size() >= 4 && detection.score >= .5f && result.img.width > 0 && result.img.height > 0 &&
-           detection.box[2] > detection.box[0] && detection.box[3] > detection.box[1]) {
-            // 2. Convert each accepted box to normalized center coordinates and dimensions
-            observations[observation_count] = {
-                std::clamp((detection.box[0] + detection.box[2]) / (2.f * result.img.width), 0.f, 1.f),
-                std::clamp((detection.box[1] + detection.box[3]) / (2.f * result.img.height), 0.f, 1.f),
-                std::clamp((detection.box[2] - detection.box[0]) / static_cast<float>(result.img.width), .001f, 1.f),
-                std::clamp((detection.box[3] - detection.box[1]) / static_cast<float>(result.img.height), .001f, 1.f)};
-
-            detection_indices[observation_count++] = detection_index;
-        }
-
-        ++detection_index;
-    }
+    const int observation_count = park::to_observations(result.det_res, result.img, observations, detection_indices);
 
     // 3. Update tracking and passage totals while holding the counter mutex
     xSemaphoreTake(counter_mutex, portMAX_DELAY);
     unsigned ids[park::capacity] = {};
+    bool passage = false;
 
     if(ready && !frozen) {
         auto previous_total_passages = counter.entries + counter.exits;
         counter.update(observations, observation_count, esp_timer_get_time(), ids);
 
-        if(previous_total_passages != counter.entries + counter.exits) {
+        passage = previous_total_passages != counter.entries + counter.exits;
+        if(passage) {
             ++revision;
             ESP_LOGI("COUNTER", "Crossing: entries=%llu exits=%llu", counter.entries, counter.exits);
         }
@@ -259,6 +244,8 @@ CountSnapshot visitor_counter_update(const who::detect::WhoDetect::result_t &res
     }
 
     xSemaphoreGive(counter_mutex);
+    if(passage)
+        park_history_notify_passage();
     return snapshot;
 }
 

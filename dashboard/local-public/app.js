@@ -43,11 +43,12 @@ $('toggle-menu').addEventListener('click', () =>
   setMenu($('toggle-menu').getAttribute('aria-expanded') !== 'true'),
 );
 setMenu(!matchMedia('(max-width:900px)').matches);
-async function post(path, body) {
+async function post(path, body, timeoutMs = 12000) {
   const r = await apiFetch(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   const j = await r.json();
   if (!r.ok) throw Error(j.error || 'A ESP não confirmou a operação.');
@@ -74,15 +75,19 @@ async function refresh() {
     $('apply-lines').disabled = !c?.ready;
     const w = j.network.wifi;
     $('wifi-current').textContent = w.connected
-      ? 'ESP conectada ao roteador por Wi-Fi'
+      ? (w.using_backup ? 'ESP conectada à reserva ' + (w.network_slot || 1) : 'ESP conectada à rede principal')
       : 'Sem conexão confirmada';
-    $('wifi-network').textContent = w.ssid || '—';
+    const activeSlot = w.connected ? (w.network_slot ?? (w.using_backup ? 1 : 0)) : null;
+    $('wifi-network').textContent = activeSlot === 0 ? w.ssid : 'Inativa';
+    $('wifi-backup-status').textContent = activeSlot === 1 ? w.ssid : w.backup_saved ? 'Cadastrada' : 'Não cadastrada';
+    $('wifi-backup2-status').textContent = activeSlot === 2 ? w.ssid : w.backup2_saved ? 'Cadastrada' : 'Não cadastrada';
     $('wifi-address').textContent = j.device.address;
     $('wifi-signal').textContent = w.connected ? w.rssi + ' dBm' : '—';
     $('save-wifi').disabled = wifiSubmitting || w.busy;
     $('storage-status').textContent = j.storage.ok
       ? 'microSD: gravação disponível.'
-      : 'microSD: ' + (j.storage.error || 'indisponível.');
+      : 'microSD: ' + (j.storage.error || 'indisponível.') +
+        (j.storage.pending_flash ? ' Há uma gravação pendente na memória interna.' : '');
     const cloud = j.cloud;
     $('cloud-status').textContent = !cloud?.configured
       ? 'Envio ainda não configurado.'
@@ -142,10 +147,50 @@ $('calibration-form').addEventListener('submit', async (e) => {
     $('apply-lines').disabled = !state?.device.counter.ready;
   }
 });
-$('wifi-form').addEventListener('submit', async (e) => {
+const wifiForm = $('wifi-form');
+let wifiEditButton = null;
+
+function closeWifiEditor() {
+  wifiForm.reset();
+  wifiForm.hidden = true;
+  wifiEditButton.setAttribute('aria-expanded', 'false');
+  wifiEditButton.focus();
+  wifiEditButton = null;
+}
+
+document.querySelectorAll('.wifi-edit').forEach((button) => {
+  button.addEventListener('click', () => {
+    if (wifiSubmitting) return;
+    if (wifiEditButton === button) {
+      closeWifiEditor();
+      return;
+    }
+    wifiEditButton?.setAttribute('aria-expanded', 'false');
+    wifiEditButton = button;
+    wifiForm.reset();
+    message('wifi-message', '');
+    $('wifi-editor-hint').textContent = button.dataset.profile === 'primary'
+      ? 'Use uma rede de 2,4 GHz com WPA2. Ao salvar, a ESP pode mudar de endereço.'
+      : 'Use uma rede de 2,4 GHz com WPA2.';
+    button.parentElement.append(wifiForm);
+    button.setAttribute('aria-expanded', 'true');
+    wifiForm.hidden = false;
+    $('wifi-ssid').focus();
+  });
+});
+$('cancel-wifi').addEventListener('click', closeWifiEditor);
+wifiForm.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && !wifiSubmitting) closeWifiEditor();
+});
+wifiForm.addEventListener('submit', async (e) => {
   e.preventDefault();
-  if (wifiSubmitting) return;
-  const body = { ssid: $('wifi-ssid').value, password: $('wifi-password').value };
+  if (wifiSubmitting || !wifiEditButton) return;
+  const profile = wifiEditButton.dataset.profile;
+  const body = {
+    ssid: $('wifi-ssid').value,
+    password: $('wifi-password').value,
+    backup: profile === 'backup2' ? 2 : profile === 'backup',
+  };
   if (
     new TextEncoder().encode(body.ssid).length > 32 ||
     new TextEncoder().encode(body.password).length > 63
@@ -155,23 +200,27 @@ $('wifi-form').addEventListener('submit', async (e) => {
   }
   wifiSubmitting = true;
   $('save-wifi').disabled = true;
+  $('cancel-wifi').disabled = true;
   $('wifi-password').value = '';
   try {
     await post('/api/wifi', body);
     message(
       'wifi-message',
-      'Troca solicitada. Conecte este aparelho à nova rede. Se o endereço mudar, consulte pelo USB.',
+      body.backup
+        ? 'Reserva ' + (body.backup === 2 ? '2' : '1') + ' salva.'
+        : 'Troca solicitada. Conecte este aparelho à nova rede. Se o endereço mudar, consulte pelo USB.',
     );
   } catch (e) {
     message(
       'wifi-message',
-      'Troca não confirmada: ' + e.message + ' Confira a rede salva pelo USB.',
+      body.backup ? 'Rede reserva: ' + e.message : 'Troca não confirmada: ' + e.message,
       true,
     );
   } finally {
     body.password = '';
     wifiSubmitting = false;
-    $('save-wifi').disabled = false;
+    $('save-wifi').disabled = Boolean(state?.network.wifi.busy);
+    $('cancel-wifi').disabled = false;
   }
 });
 // Only the preview is demand-driven; detection runs independently in firmware.

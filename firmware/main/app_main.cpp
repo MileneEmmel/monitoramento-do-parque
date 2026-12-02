@@ -67,6 +67,10 @@ protected:
         const auto counts = visitor_counter_update(result);
         camera_preview_submit(result, counts);
         ++m_processed_frames;
+        if(result.inference_us > 0) {
+            m_inference_us += result.inference_us;
+            ++m_inference_samples;
+        }
         const int64_t now = esp_timer_get_time();
 
         if(now - m_last_report >= 5000000) {
@@ -74,6 +78,13 @@ protected:
                      static_cast<unsigned long>(m_processed_frames), static_cast<unsigned>(result.img.width),
                      static_cast<unsigned>(result.img.height), static_cast<unsigned>(result.det_res.size()));
             m_last_report = now;
+            if(m_inference_samples) {
+                printf("\n@IA_FPS {\"quadros\":%u,\"inferencia_total_us\":%llu,\"fps\":%.4f}\n",
+                       m_inference_samples, static_cast<unsigned long long>(m_inference_us),
+                       1000000. * m_inference_samples / m_inference_us);
+                m_inference_us = 0;
+                m_inference_samples = 0;
+            }
         }
     }
 
@@ -144,16 +155,21 @@ private:
     std::atomic<uint32_t> m_processed_frames{0};
     std::atomic<bool> m_initial_recovery{false};
     int64_t m_last_report = 0;
+    uint64_t m_inference_us = 0;
+    unsigned m_inference_samples = 0;
 };
 #endif
 
-// Standard model selection from the ESP-WHO example - Original logic preserved
+// Model selection follows the ESP-WHO example; pedestrian confidence is configured by the application.
 // Only the model selected at build time is constructed, the other branches are excluded by the preprocessor
 dl::detect::Detect *get_detect_model() {
 #if defined(CONFIG_HUMAN_FACE_DETECT_MODEL_LOCATION)
     return new HumanFaceDetect(static_cast<HumanFaceDetect::model_type_t>(CONFIG_DEFAULT_HUMAN_FACE_DETECT_MODEL), false);
 #elif defined(CONFIG_PEDESTRIAN_DETECT_MODEL_LOCATION)
-    return new PedestrianDetect(static_cast<PedestrianDetect::model_type_t>(CONFIG_DEFAULT_PEDESTRIAN_DETECT_MODEL), false);
+    auto *model = new PedestrianDetect(static_cast<PedestrianDetect::model_type_t>(CONFIG_DEFAULT_PEDESTRIAN_DETECT_MODEL), false);
+    model->set_score_thr(park::settings::detection_score_threshold);
+    ESP_LOGI("MAIN", "Pedestrian detector confidence threshold: %.2f", park::settings::detection_score_threshold);
+    return model;
 #elif defined(CONFIG_CAT_DETECT_MODEL_LOCATION)
     return new CatDetect(static_cast<CatDetect::model_type_t>(CONFIG_DEFAULT_CAT_DETECT_MODEL), false);
 #elif defined(CONFIG_DOG_DETECT_MODEL_LOCATION)
@@ -247,9 +263,17 @@ void run_detect_term() {
 }
 
 
+#ifdef PARK_VIDEO_REPLAY
+void start_video_replay();
+#endif
+
 // ESP-IDF calls this entry point after system initialization. Read this function first when following startup
 // CONFIG_* conditions select code during compilation, they are not runtime decisions
 extern "C" void app_main(void) {
+#ifdef PARK_VIDEO_REPLAY
+    start_video_replay();
+    return;
+#endif
     // Task priority and model card mounting: standard ESP-WHO block - Original logic preserved
     vTaskPrioritySet(xTaskGetCurrentTaskHandle(), 5);
 #if CONFIG_HUMAN_FACE_DETECT_MODEL_IN_SDCARD || CONFIG_PEDESTRIAN_DETECT_MODEL_IN_SDCARD || CONFIG_CAT_DETECT_MODEL_IN_SDCARD || CONFIG_DOG_DETECT_MODEL_IN_SDCARD

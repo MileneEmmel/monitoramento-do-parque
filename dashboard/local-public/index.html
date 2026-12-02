@@ -129,19 +129,6 @@
             <button class="button" type="button" id="monitor-download" disabled>Baixar registro</button>
             <span id="monitor-updated">Sem leitura</span>
           </div>
-          <details class="monitor-settings">
-            <summary>Modo de funcionamento</summary>
-            <form id="power-form">
-              <label for="power-mode">Modo salvo na ESP</label>
-              <select id="power-mode">
-                <option value="pir">Sensor e deep sleep</option>
-                <option value="continuous">Contínuo para ajustes</option>
-              </select>
-              <button class="button" id="power-save" disabled>Salvar modo</button>
-              <p>O modo contínuo impede o deep sleep e gasta mais energia. A escolha permanece após reiniciar.</p>
-              <p id="power-message" class="form-message" role="status"></p>
-            </form>
-          </details>
           <details class="monitor-events" open>
             <summary>Eventos do acompanhamento</summary>
             <p>Horários deste aparelho. Os eventos são registrados pela ESP, mesmo entre duas consultas. Ativações do PIR não são contagens de pessoas.</p>
@@ -151,7 +138,7 @@
         </section>
         <details class="network-help">
           <summary>
-            <span>Wi-Fi e acesso local</span
+            <span>Wi-Fi, energia e acesso local</span
             ><svg class="disclosure-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path d="M5 12h14" />
               <path class="disclosure-vertical" d="M12 5v14" />
@@ -159,9 +146,58 @@
           </summary>
           <p id="wifi-current"></p>
           <dl class="equipment-list">
-            <div>
-              <dt>Rede</dt>
-              <dd id="wifi-network">—</dd>
+            <div class="wifi-row">
+              <dt>Rede principal</dt>
+              <dd class="wifi-row-content">
+                <span id="wifi-network">—</span>
+                <button type="button" class="wifi-edit" data-profile="primary" aria-label="Editar rede principal"
+                  aria-controls="wifi-form" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M5 19l4-.8L20 7l-4-4L5 14z" /></svg>
+                </button>
+              </dd>
+            </div>
+            <div class="wifi-row">
+              <dt>Reserva 1</dt>
+              <dd class="wifi-row-content">
+                <span id="wifi-backup-status">—</span>
+                <button type="button" class="wifi-edit" data-profile="backup" aria-label="Editar reserva 1"
+                  aria-controls="wifi-form" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M5 19l4-.8L20 7l-4-4L5 14z" /></svg>
+                </button>
+              </dd>
+            </div>
+            <div class="wifi-row">
+              <dt>Reserva 2</dt>
+              <dd class="wifi-row-content">
+                <span id="wifi-backup2-status">—</span>
+                <button type="button" class="wifi-edit" data-profile="backup2" aria-label="Editar reserva 2"
+                  aria-controls="wifi-form" aria-expanded="false">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M5 19l4-.8L20 7l-4-4L5 14z" /></svg>
+                </button>
+              </dd>
+            </div>
+            <div class="wifi-row">
+              <dt>Modo de funcionamento</dt>
+              <dd class="wifi-row-content">
+                <span id="power-status" role="status">Aguardando ESP</span>
+                <button type="button" class="power-edit" id="power-edit" aria-label="Editar modo de funcionamento"
+                  aria-controls="power-form" aria-expanded="false" disabled>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M5 19l4-.8L20 7l-4-4L5 14z" /></svg>
+                </button>
+                <form id="power-form" class="wifi-editor" hidden>
+                  <label for="power-mode">Modo salvo na ESP</label>
+                  <select id="power-mode" aria-describedby="power-hint">
+                    <option value="pir">PIR + deep sleep</option>
+                    <option value="continuous">Sempre ligado</option>
+                  </select>
+                  <p id="power-hint">Com PIR, a ESP dorme após o período sem atividade. Sempre ligado mantém a câmera e a IA ativas e consome mais energia. A escolha permanece após reiniciar.</p>
+                  <div class="wifi-editor-actions">
+                    <button type="submit" class="button primary" id="power-save" disabled>Salvar modo</button>
+                    <button type="button" class="button" id="power-cancel">Cancelar</button>
+                  </div>
+                  <p id="power-message" class="form-message" role="status"></p>
+                </form>
+              </dd>
             </div>
             <div>
               <dt>Endereço da ESP</dt>
@@ -176,37 +212,16 @@
             Para ver a câmera no celular, conecte-o ao mesmo Wi-Fi da ESP e abra o link completo da
             placa. A câmera não é transmitida pela internet.
           </p>
-          <details class="network-help">
-            <summary>
-              <span>Alterar rede salva</span
-              ><svg class="disclosure-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M5 12h14" />
-                <path class="disclosure-vertical" d="M12 5v14" />
-              </svg>
-            </summary>
-            <p>
-              Use uma rede de 2,4 GHz. A troca interrompe a conexão atual e pode mudar o endereço da
-              placa. Se ficar inacessível, configure pelo cabo USB.
-            </p>
-            <form id="wifi-form">
-              <label
-                >Nome da rede (SSID)<input
-                  id="wifi-ssid"
-                  required
-                  maxlength="32"
-                  autocomplete="off" /></label
-              ><label
-                >Senha do Wi-Fi<input
-                  id="wifi-password"
-                  type="password"
-                  required
-                  minlength="8"
-                  maxlength="63"
-                  autocomplete="off" /></label
-              ><button class="button primary" id="save-wifi">Salvar e trocar rede</button>
-              <p id="wifi-message" class="form-message" role="status"></p>
-            </form>
-          </details>
+          <form id="wifi-form" class="wifi-editor" hidden>
+            <p id="wifi-editor-hint">Use uma rede de 2,4 GHz com WPA2.</p>
+            <label>Nome da rede (SSID)<input id="wifi-ssid" required maxlength="32" autocomplete="off" /></label>
+            <label>Senha do Wi-Fi<input id="wifi-password" type="password" required minlength="8" maxlength="63" autocomplete="off" /></label>
+            <div class="wifi-editor-actions">
+              <button type="submit" class="button primary" id="save-wifi">Salvar rede</button>
+              <button type="button" class="button" id="cancel-wifi">Cancelar</button>
+            </div>
+            <p id="wifi-message" class="form-message" role="status"></p>
+          </form>
         </details>
         <details class="network-help">
           <summary>

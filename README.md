@@ -65,11 +65,21 @@ A gravação pode ser feita pela extensão ESP-IDF ou com `idf.py -p COM5 flash`
 
 ## Funcionamento
 
+O detector de pessoas usa confiança mínima de **0,55**, alinhada aos testes de referência no PC. O valor está em `park::settings::detection_score_threshold`, no arquivo `firmware/main/app_settings.hpp`, e é aplicado ao carregar o detector. Os comandos de configuração por USB/UART aceitam linhas terminadas em LF ou CRLF.
+
 No modo contínuo, a placa inicializa a câmera e a detecção após ligar, independentemente de o navegador estar aberto. No modo com PIR, a captura aguarda presença ou solicitação da prévia local. O PIR sinaliza movimento; a contagem de pessoas é feita pela câmera e pelo cruzamento das linhas, não pelo número de pulsos do sensor.
 
 Na versão experimental de baixo consumo, a placa respeita a estabilização inicial e o período sem atividade antes de preparar o deep sleep. Não há mínimo de um minuto após despertar pelo PIR. O despertar ocorre pelo PIR ou após seis horas de sono. A visualização não impede o repouso. Os tempos estão centralizados em `app_settings.hpp`; inatividade e temporizador também são configuráveis em `Kconfig.projbuild`.
 
 O histórico é gravado no microSD em `park-monitor-v1`; os marcadores de sincronização ficam em `park-cloud-v1`. Se a internet cair, os registros não confirmados permanecem para reenvio. Falha no cartão é informada, mas não impede o sono. Sem cartão e sem internet, os totais internos não substituem o histórico detalhado por horário.
+
+Ao confirmar uma passagem, o contador acorda a tarefa de gravação. Antes de gravar no cartão, o firmware guarda o registro de movimento em um único espaço de recuperação na memória interna (NVS). Após reiniciar, ele tenta concluir essa gravação sem duplicar o registro se ele já estiver no fim do arquivo. Uma queda antes de salvar na NVS ainda pode perder a passagem. Se o cartão ficar indisponível por tempo prolongado, o espaço protege o primeiro registro pendente e o resumo da NVS pode preservar os totais posteriores, mas o horário das passagens posteriores pode se perder.
+
+A ESP tenta a rede principal, depois a reserva 1 e a reserva 2. Após três falhas na rede em uso, passa à próxima rede cadastrada. Mantém uma conexão estabelecida até ela cair ou a placa reiniciar. A rede em uso atende ao painel local, à sincronização com o Supabase e ao ajuste de horário. A sincronização e o ajuste de horário dependem de acesso à internet.
+
+Em **Wi-Fi, energia e acesso local**, clique no lápis ao lado da rede que deseja alterar. Também é possível cadastrar as redes pelo USB. O comando `@WIFI {"ssid":"NOME_DA_REDE","password":"SENHA"}` define a principal. Acrescente `"backup":true` para a reserva 1 ou `"backup":2` para a reserva 2. A reserva cadastrada em versões anteriores continua como reserva 1. Depois de uma troca de rede, conecte-se à rede em uso. Consulte o novo IP na lista de dispositivos do roteador e mantenha a mesma chave após o `#` no link do painel. Pelo USB, `@WIFI_STATUS` mostra o link completo e o estado das reservas.
+
+O **Modo de funcionamento**, nessa mesma seção, mostra o modo salvo e permite alterá-lo pelo lápis: **PIR + deep sleep** ou **Sempre ligado**. A escolha é gravada na NVS e permanece após reiniciar. Pelo USB a 115200 baud, consulte com `@POWER_STATUS`; defina PIR + deep sleep com `@POWER {"enabled":true}` ou sempre ligado com `@POWER {"enabled":false}`. O script `Configurar-Energia-ESP.ps1`, na pasta acima deste projeto, oferece o mesmo ajuste por menu (`-Porta COM5` por padrão). A placa deve estar acordada e o monitor serial fechado para usar o script.
 
 ## Painel e nuvem
 
@@ -109,7 +119,7 @@ O modo **Contínuo para ajustes** impede o sono. O modo **Sensor e deep sleep** 
 | Preparação do sono | Tenta escoar a fila, com até 120 segundos de orçamento total de rede; termina antes se concluir ou falhar de modo persistente. Nova atividade cancela o preparo. |
 | Durante o sono | Desperta com GPIO1 alto ou após 21600 segundos (6 horas), o que ocorrer primeiro. |
 | Câmera sem quadros | Após 5 segundos sem quadros, uma recuperação cooperativa com prazo de 10 segundos por boot; falha informada não veta o sono. |
-| Gravação | microSD verifica mudanças a cada 2 segundos; resumo interno verifica alterações a cada 10 segundos; fechamento força persistência. |
+| Gravação | Uma passagem acorda a tarefa de gravação; a verificação periódica ocorre a cada 2 segundos. O resumo interno verifica alterações a cada 10 segundos e o fechamento força persistência. |
 
 Esses tempos não são somados obrigatoriamente. Para dormir, todas as condições precisam estar atendidas. PIR alto renova a atividade enquanto permanecer alto; a ausência de pessoas na IA não anula o sinal do PIR. A prévia e as consultas do monitor não renovam o prazo de inatividade.
 

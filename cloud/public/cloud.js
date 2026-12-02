@@ -39,6 +39,7 @@ let isOwner = false,
   cameraAccess = null,
   cameraError = '',
   cameraPending = false;
+let sessionRefresh = null;
 try {
   session = JSON.parse(sessionStorage.getItem('park-cloud-session') || 'null');
 } catch {}
@@ -86,17 +87,29 @@ function showAuth() {
 async function refreshSession() {
   if (!session) return;
   if ((session.expires_at || 0) > Date.now() / 1000 + 60) return;
-  try {
-    const result = await request('/auth/v1/token?grant_type=refresh_token', {
+  if (!sessionRefresh) {
+    const currentSession = session;
+    sessionRefresh = request('/auth/v1/token?grant_type=refresh_token', {
       auth: false,
       body: { refresh_token: session.refresh_token },
-    });
-    saveSession({ ...result, expires_at: Math.floor(Date.now() / 1000) + result.expires_in });
-  } catch (e) {
-    saveSession(null);
-    showAuth();
-    throw e;
+    })
+      .then((result) => {
+        if (session === currentSession) {
+          saveSession({ ...result, expires_at: Math.floor(Date.now() / 1000) + result.expires_in });
+        }
+      })
+      .catch((e) => {
+        if (session === currentSession) {
+          saveSession(null);
+          showAuth();
+        }
+        throw e;
+      })
+      .finally(() => {
+        sessionRefresh = null;
+      });
   }
+  await sessionRefresh;
 }
 $('login-form').addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -696,19 +709,89 @@ $('toggle-menu').addEventListener('click', () =>
   setMenu($('toggle-menu').getAttribute('aria-expanded') !== 'true'),
 );
 setMenu(!matchMedia('(max-width:900px)').matches);
-$('export').addEventListener('click', () => {
-  if (!report) return;
-  const csv =
-    'data,entradas,saidas\r\n' +
-    report.daily
-      .map((r) => [r.date, r.samples ? r.entries : '', r.samples ? r.exits : ''].join(','))
-      .join('\r\n');
-  const url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'visitacao-' + start + '-' + end + '.csv';
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+async function minuteCsv(selectedPark, from, to) {
+  const minuteFormat = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+  const dayMs = 24 * 60 * 60 * 1000;
+  const query = new URLSearchParams({
+    select: 'recorded_at,received_at,device_id,record_id,entries::text,exits::text,park_devices!inner(park_id)',
+    'park_devices.park_id': 'eq.' + selectedPark,
+    or: '(entries.gt.0,exits.gt.0)',
+    order: 'received_at.desc,device_id.desc,record_id.desc',
+    limit: '1000',
+  });
+  // Pad the UTC query and apply the exact São Paulo date range below.
+  query.append('recorded_at', 'gte.' + new Date(Date.parse(from + 'T00:00:00Z') - dayMs).toISOString());
+  query.append('recorded_at', 'lt.' + new Date(Date.parse(to + 'T00:00:00Z') + 2 * dayMs).toISOString());
+  const minutes = new Map();
+  while (true) {
+    await refreshSession();
+    if (!session) throw Error('Entre novamente para exportar os registros.');
+    const rows = await request('/rest/v1/visit_records?' + query);
+    if (!Array.isArray(rows)) throw Error('Resposta inválida ao consultar os registros.');
+    if (!rows.length) break;
+    for (const row of rows) {
+      const stamp = Object.fromEntries(
+        minuteFormat.formatToParts(new Date(row.recorded_at)).map(({ type, value }) => [type, value]),
+      );
+      const date = `${stamp.year}-${stamp.month}-${stamp.day}`;
+      if (date < from || date > to) continue;
+      const entries = BigInt(row.entries);
+      const exits = BigInt(row.exits);
+      if (entries === 0n && exits === 0n) continue;
+      const key = `${date}T${stamp.hour}:${stamp.minute}`;
+      const totals = minutes.get(key) || { entries: 0n, exits: 0n };
+      totals.entries += entries;
+      totals.exits += exits;
+      minutes.set(key, totals);
+    }
+    // Rows sharing the same receive time are ordered by their unique record key.
+    const { received_at, device_id, record_id } = rows[rows.length - 1];
+    const olderRows = [
+      `received_at.lt.${received_at}`,
+      `and(received_at.eq.${received_at},device_id.lt.${device_id})`,
+      `and(received_at.eq.${received_at},device_id.eq.${device_id},record_id.lt.${record_id})`,
+    ];
+    query.set('and', `(or(${olderRows.join(',')}))`);
+  }
+  const lines = ['Data;Hora;Entradas;Saídas'];
+  for (const key of [...minutes.keys()].sort()) {
+    const { entries, exits } = minutes.get(key);
+    const [date, time] = key.split('T');
+    lines.push(`${date.split('-').reverse().join('/')};${time};${entries};${exits}`);
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+
+$('export').addEventListener('click', async () => {
+  const button = $('export');
+  if (!session || !park || !start || !end || button.disabled) return;
+  const from = start;
+  const to = end;
+  button.disabled = true;
+  button.textContent = 'Preparando CSV…';
+  error();
+  try {
+    const csv = await minuteCsv(park, from, to);
+    const url = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `visitacao-por-minuto-${from}-${to}.csv`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (e) {
+    error('Não foi possível exportar o CSV por minuto. ' + e.message);
+  } finally {
+    button.disabled = false;
+    button.textContent = 'Exportar CSV por minuto';
+  }
 });
 $('print').addEventListener('click', () => window.print());
 document.addEventListener('visibilitychange', () => {

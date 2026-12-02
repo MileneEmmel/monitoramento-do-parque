@@ -48,15 +48,13 @@
   margin: 20px 0;
 }
 #monitor-updated { color: var(--muted); }
-.monitor-settings, .monitor-events { padding: 16px 0; border-top: 1px solid var(--line); }
-.monitor-settings summary, .monitor-events summary {
+.monitor-events { padding: 16px 0; border-top: 1px solid var(--line); }
+.monitor-events summary {
   cursor: pointer;
   font-weight: 650;
   padding: 6px 0;
 }
-.monitor-settings form { max-width: 620px; margin-top: 16px; }
-.monitor-settings select { width: 100%; margin: 8px 0 14px; }
-.monitor-settings p, .monitor-events p { margin-top: 12px; }
+.monitor-events p { margin-top: 12px; }
 #monitor-events {
   list-style: none;
   padding: 0;
@@ -74,4 +72,72 @@
   .field-monitor { padding: 22px 18px; }
   .monitor-readings { grid-template-columns: 1fr; gap: 16px; }
   .monitor-actions .button { width: 100%; }
+}
+
+.equipment-list > .wifi-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+  align-items: start;
+  gap: 12px;
+}
+.wifi-row dt {
+  padding-block: 10px;
+}
+.wifi-row-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 8px;
+}
+.wifi-edit, .power-edit {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.wifi-edit:hover,
+.wifi-edit[aria-expanded="true"],
+.power-edit:hover,
+.power-edit[aria-expanded="true"] {
+  border-color: var(--line);
+}
+.wifi-edit svg, .power-edit svg {
+  width: 20px;
+  height: 20px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wifi-editor:not([hidden]) {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
+  font-weight: 400;
+}
+.network-help .wifi-editor p,
+.wifi-editor label {
+  margin: 0;
+}
+.wifi-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.power-edit:disabled { opacity: .5; cursor: default; }
+#power-form select { width: 100%; }
+@media (max-width: 600px) {
+  .equipment-list > .wifi-row {
+    grid-template-columns: 1fr;
+    gap: 0;
+  }
+  .wifi-row dt {
+    padding-block: 0;
+  }
 }

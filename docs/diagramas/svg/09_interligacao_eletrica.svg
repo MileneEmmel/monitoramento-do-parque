@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1190 666" width="1190" height="666" role="img" aria-labelledby="title desc">
+  <title id="title">Diagrama elétrico de interligação dos módulos do protótipo</title>
+  <desc id="desc">Alimentação USB-C de 5 V e três conexões do PIR. Três sinais SDMMC ligam o módulo ao slot microSD. Quatorze sinais ligam o módulo à câmera pelo conector FPC. Os blocos repetidos de GPIO correspondem à mesma placa Freenove.</desc>
+  <style>
+    text {font-family: 'Segoe UI', Arial, sans-serif; fill: #173A2B}
+    .panel {fill: #F6FAF5; stroke: #A2BCA6; stroke-width: 1.5}
+    .part {fill: #FFFFFF; stroke: #438256; stroke-width: 2}
+    .board {fill: #E5F0E4; stroke: #438256; stroke-width: 2}
+    .heading {font-size: 27px; font-weight: 650}
+    .label {font-size: 20px; font-weight: 650}
+    .pin {font-size: 19px}
+    .note {font-size: 18px; fill: #355F47}
+    .net {fill: none; stroke: #214733; stroke-width: 2.6}
+    .port {fill: #FFFFFF; stroke: #214733; stroke-width: 2.3}
+  </style>
+  <rect width="1190" height="666" fill="#FFFFFF"/>
+
+  <g aria-label="Alimentação USB-C e conexões externas do PIR">
+    <rect class="panel" x="10" y="10" width="570" height="308" rx="10"/>
+    <text class="heading" x="29" y="47">Alimentação e sensor PIR</text>
+    <rect class="part" x="29" y="82" width="129" height="189" rx="3"/>
+    <rect class="board" x="224" y="82" width="153" height="189" rx="3"/>
+    <rect class="part" x="441" y="82" width="120" height="189" rx="3"/>
+
+    <g class="label" text-anchor="middle">
+      <text x="93" y="112">Fonte USB</text>
+      <text x="300" y="112">Freenove</text>
+      <text x="501" y="112">HC-SR501</text>
+    </g>
+    <g class="net">
+      <path d="M158 149 H224 M158 200 H224"/>
+      <path d="M377 149 H441 M377 200 H441 M377 243 H441"/>
+    </g>
+    <g class="port">
+      <circle cx="158" cy="149" r="3.5"/><circle cx="224" cy="149" r="3.5"/>
+      <circle cx="158" cy="200" r="3.5"/><circle cx="224" cy="200" r="3.5"/>
+      <circle cx="377" cy="149" r="3.5"/><circle cx="441" cy="149" r="3.5"/>
+      <circle cx="377" cy="200" r="3.5"/><circle cx="441" cy="200" r="3.5"/>
+      <circle cx="377" cy="243" r="3.5"/><circle cx="441" cy="243" r="3.5"/>
+    </g>
+    <g class="pin" text-anchor="end">
+      <text x="146" y="155">5 V</text><text x="146" y="206">GND</text>
+      <text x="365" y="155">5 V</text><text x="365" y="206">GND</text><text x="365" y="249">GPIO1</text>
+    </g>
+    <g class="pin">
+      <text x="235" y="155">VBUS</text><text x="235" y="206">GND</text>
+      <text x="454" y="155">VCC</text><text x="454" y="206">GND</text><text x="454" y="249">OUT</text>
+    </g>
+    <text class="note" x="29" y="296">Entrada por USB-C</text>
+    <text class="note" x="561" y="296" text-anchor="end">OUT em nível lógico de 3,3 V</text>
+  </g>
+
+  <g aria-label="Conexões do slot microSD integrado à Freenove">
+    <rect class="panel" x="10" y="334" width="570" height="322" rx="10"/>
+    <text class="heading" x="29" y="373">Slot microSD</text>
+    <text class="note" x="29" y="401">SDMMC de 1 bit</text>
+    <rect class="board" x="29" y="432" width="193" height="185" rx="3"/>
+    <rect class="part" x="369" y="432" width="192" height="185" rx="3"/>
+    <g class="label" text-anchor="middle">
+      <text x="125" y="462">Freenove</text><text x="465" y="462">Slot integrado</text>
+    </g>
+    <g class="net"><path d="M222 498 H369 M222 541 H369 M222 584 H369"/></g>
+    <g class="port">
+      <circle cx="222" cy="498" r="3.5"/><circle cx="369" cy="498" r="3.5"/>
+      <circle cx="222" cy="541" r="3.5"/><circle cx="369" cy="541" r="3.5"/>
+      <circle cx="222" cy="584" r="3.5"/><circle cx="369" cy="584" r="3.5"/>
+    </g>
+    <g class="pin" text-anchor="end">
+      <text x="209" y="505">GPIO38</text><text x="209" y="548">GPIO39</text><text x="209" y="591">GPIO40</text>
+    </g>
+    <g class="pin">
+      <text x="383" y="505">CMD</text><text x="383" y="548">CLK</text><text x="383" y="591">DAT0</text>
+    </g>
+  </g>
+
+  <g aria-label="Sinais do conector da câmera GC0308">
+    <rect class="panel" x="598" y="10" width="582" height="646" rx="10"/>
+    <text class="heading" x="618" y="47">Câmera GC0308</text>
+    <text class="note" x="618" y="77">Conector FPC da placa</text>
+    <rect class="board" x="618" y="101" width="176" height="521" rx="3"/>
+    <rect class="part" x="983" y="101" width="176" height="521" rx="3"/>
+    <g class="label" text-anchor="middle">
+      <text x="706" y="132">Freenove</text><text x="1071" y="132">Sinais da câmera</text>
+    </g>
+    <path class="net" d="M794 165 H983 M794 198 H983 M794 231 H983 M794 264 H983 M794 297 H983 M794 330 H983 M794 363 H983 M794 396 H983 M794 429 H983 M794 462 H983 M794 495 H983 M794 528 H983 M794 561 H983 M794 594 H983"/>
+    <g class="pin" text-anchor="end">
+      <text x="780" y="172">GPIO11</text><text x="780" y="205">GPIO9</text><text x="780" y="238">GPIO8</text><text x="780" y="271">GPIO10</text>
+      <text x="780" y="304">GPIO12</text><text x="780" y="337">GPIO18</text><text x="780" y="370">GPIO17</text><text x="780" y="403">GPIO16</text>
+      <text x="780" y="436">GPIO6</text><text x="780" y="469">GPIO7</text><text x="780" y="502">GPIO13</text><text x="780" y="535">GPIO15</text>
+      <text x="780" y="568">GPIO4</text><text x="780" y="601">GPIO5</text>
+    </g>
+    <g class="pin">
+      <text x="997" y="172">D0 (Y2)</text><text x="997" y="205">D1 (Y3)</text><text x="997" y="238">D2 (Y4)</text><text x="997" y="271">D3 (Y5)</text>
+      <text x="997" y="304">D4 (Y6)</text><text x="997" y="337">D5 (Y7)</text><text x="997" y="370">D6 (Y8)</text><text x="997" y="403">D7 (Y9)</text>
+      <text x="997" y="436">VSYNC</text><text x="997" y="469">HREF</text><text x="997" y="502">PCLK</text><text x="997" y="535">XCLK</text>
+      <text x="997" y="568">SDA (SIOD)</text><text x="997" y="601">SCL (SIOC)</text>
+    </g>
+  </g>
+</svg>

@@ -22,10 +22,12 @@
 #include <cstring>
 #include <sys/time.h>
 #include "driver/uart.h"
+#include "driver/usb_serial_jtag.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+
 
 namespace {
     const char *TAG = "WIFI_PREVIEW";
@@ -41,7 +43,16 @@ namespace {
     // Camera access is a separate random token, not the router password or the cloud ingestion token
     char camera_access_token[33] = {};
     char authorization[48]       = {};
-    bool configured              = false;
+    constexpr unsigned network_count = 3;
+    // Keep the first reserve under its original NVS key.
+    constexpr const char *backup_keys[] = {"wifi_backup", "wifi_backup2"};
+    wifi_config_t networks[network_count]{};
+    SemaphoreHandle_t wifi_mutex = nullptr;
+    std::atomic<bool> wifi_configured{false}, backup_saved[network_count - 1]{};
+    std::atomic<unsigned> active_network{0};
+    std::atomic<unsigned> connection_failures{0};
+    constexpr unsigned attempts_per_network = 3;
+    constexpr uint64_t reconnect_delay_us = 3000000;
     std::atomic<bool> network_sleeping{false}, switching{false};
     esp_timer_handle_t reconnect_timer = nullptr;
     QueueHandle_t wifi_queue           = nullptr;
@@ -239,10 +250,118 @@ namespace {
         return send_status;
     }
 
-    // Timer callback that reconnects only when credentials exist and the network is not preparing for sleep
+    void schedule_reconnect() {
+        esp_timer_start_once(reconnect_timer, reconnect_delay_us);
+    }
+
+    // The primary remains in the driver's flash configuration. Selecting a network only updates RAM.
+    bool select_network(unsigned slot) {
+        auto &config = networks[slot];
+        if(!config.sta.ssid[0] || esp_wifi_set_storage(WIFI_STORAGE_RAM) != ESP_OK ||
+           esp_wifi_set_config(WIFI_IF_STA, &config) != ESP_OK)
+            return false;
+        active_network.store(slot);
+        return true;
+    }
+
     void reconnect(void *) {
-        if(configured && !network_sleeping.load())
-            esp_wifi_connect();
+        if(network_sleeping.load() || !wifi_configured.load())
+            return;
+        if(xSemaphoreTake(wifi_mutex, 0) != pdTRUE) {
+            schedule_reconnect();
+            return;
+        }
+        if(!network_sleeping.load() && !switching.load()) {
+            wifi_ap_record_t ap{};
+            if(esp_wifi_sta_get_ap_info(&ap) != ESP_OK) {
+                const unsigned current = active_network.load();
+                if(connection_failures.load() >= attempts_per_network) {
+                    for(unsigned offset = 1; offset <= network_count; ++offset) {
+                        if(select_network((current + offset) % network_count))
+                            break;
+                    }
+                    connection_failures.store(0);
+                } else if(current) {
+                    select_network(current);
+                }
+                if(esp_wifi_connect() != ESP_OK)
+                    schedule_reconnect();
+            }
+        }
+        xSemaphoreGive(wifi_mutex);
+    }
+
+    bool parse_wifi(const cJSON *json, wifi_config_t &config) {
+        auto ssid = cJSON_GetObjectItemCaseSensitive(json, "ssid");
+        auto password = cJSON_GetObjectItemCaseSensitive(json, "password");
+        const bool valid = cJSON_IsString(ssid) && cJSON_IsString(password) && strlen(ssid->valuestring) > 0 &&
+                           strlen(ssid->valuestring) <= 32 && strlen(password->valuestring) >= 8 &&
+                           strlen(password->valuestring) <= 63;
+        if(valid) {
+            memcpy(config.sta.ssid, ssid->valuestring, strlen(ssid->valuestring));
+            memcpy(config.sta.password, password->valuestring, strlen(password->valuestring));
+            config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
+        }
+        if(cJSON_IsString(password))
+            memset(password->valuestring, 0, strlen(password->valuestring));
+        return valid;
+    }
+
+    // Omitted/false selects primary, true keeps compatibility with the first reserve.
+    int requested_network(const cJSON *json) {
+        const auto backup = cJSON_GetObjectItemCaseSensitive(json, "backup");
+        if(!backup || cJSON_IsFalse(backup))
+            return 0;
+        if(cJSON_IsTrue(backup))
+            return 1;
+        if(cJSON_IsNumber(backup) && backup->valuedouble == 2)
+            return 2;
+        return -1;
+    }
+
+    bool save_backup(unsigned slot, const wifi_config_t &config) {
+        xSemaphoreTake(wifi_mutex, portMAX_DELAY);
+        nvs_handle_t handle;
+        bool saved = false;
+        if(!network_sleeping.load() && nvs_open("preview", NVS_READWRITE, &handle) == ESP_OK) {
+            saved = nvs_set_blob(handle, backup_keys[slot - 1], &config.sta, sizeof(config.sta)) == ESP_OK && nvs_commit(handle) == ESP_OK;
+            nvs_close(handle);
+            if(saved) {
+                networks[slot] = config;
+                if(!wifi_configured.load() && select_network(slot)) {
+                    wifi_configured.store(true);
+                    schedule_reconnect();
+                }
+                backup_saved[slot - 1].store(true);
+            }
+        }
+        xSemaphoreGive(wifi_mutex);
+        return saved;
+    }
+
+    bool apply_primary(wifi_config_t &config) {
+        xSemaphoreTake(wifi_mutex, portMAX_DELAY);
+        if(network_sleeping.load()) {
+            switching.store(false);
+            xSemaphoreGive(wifi_mutex);
+            return false;
+        }
+        switching.store(true);
+        esp_timer_stop(reconnect_timer);
+        esp_wifi_disconnect();
+        const bool saved = esp_wifi_set_storage(WIFI_STORAGE_FLASH) == ESP_OK &&
+                           esp_wifi_set_config(WIFI_IF_STA, &config) == ESP_OK;
+        if(saved) {
+            networks[0] = config;
+            wifi_configured.store(true);
+            active_network.store(0);
+            connection_failures.store(0);
+        }
+        switching.store(false);
+        if(wifi_configured.load())
+            schedule_reconnect();
+        xSemaphoreGive(wifi_mutex);
+        return saved;
     }
 
     // Takes ownership of the JSON response, sends its serialized content, and frees both the tree and temporary string
@@ -289,34 +408,12 @@ namespace {
     void wifi_switch_task(void *) {
         wifi_config_t wifi_config;
         while(true) {
-            // 1. Wait for the next queued Wi-Fi configuration
             if(xQueueReceive(wifi_queue, &wifi_config, portMAX_DELAY) != pdTRUE)
                 continue;
-
-            // 2. Mark the switch active and discard it if network shutdown has started
             switching.store(true);
-            if(network_sleeping.load()) {
-                memset(wifi_config.sta.password, 0, sizeof(wifi_config.sta.password));
-                switching.store(false);
-                continue;
-            }
-
-            // 3. Allow the HTTP acknowledgment to leave before disconnecting
-            // Delay disconnecting so the browser can receive the response acknowledging its Wi-Fi change
             vTaskDelay(pdMS_TO_TICKS(1200));
-
-            // 4. Stop reconnection and apply the new Wi-Fi configuration
-            configured = false;
-            esp_timer_stop(reconnect_timer);
-            esp_wifi_disconnect();
-            const auto config_status = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
-
-            // 5. Clear the temporary password, reconnect on success, and finish the switch
-            memset(wifi_config.sta.password, 0, sizeof(wifi_config.sta.password));
-            configured = config_status == ESP_OK;
-            if(configured)
-                esp_wifi_connect();
-            switching.store(false);
+            apply_primary(wifi_config);
+            memset(&wifi_config, 0, sizeof(wifi_config));
         }
     }
 
@@ -328,28 +425,21 @@ namespace {
             return api_error(request, "Placa preparando sono; tente novamente.");
 
         auto request_json = body_json(request);
-        auto ssid_json    = cJSON_GetObjectItem(request_json, "ssid"), password_json = cJSON_GetObjectItem(request_json, "password");
-        bool valid        = cJSON_IsString(ssid_json) && cJSON_IsString(password_json) && strlen(ssid_json->valuestring) > 0 &&
-                     strlen(ssid_json->valuestring) <= 32 && strlen(password_json->valuestring) >= 8 &&
-                     strlen(password_json->valuestring) <= 63;
-
-        wifi_config_t wifi_config = {};
-
-        if(valid) {
-            memcpy(wifi_config.sta.ssid, ssid_json->valuestring, strlen(ssid_json->valuestring));
-            memcpy(wifi_config.sta.password, password_json->valuestring, strlen(password_json->valuestring));
-            wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-        }
-
-        if(cJSON_IsString(password_json))
-            memset(password_json->valuestring, 0, strlen(password_json->valuestring));
+        wifi_config_t wifi_config{};
+        const int slot = requested_network(request_json);
+        const bool valid = parse_wifi(request_json, wifi_config);
         cJSON_Delete(request_json);
-
+        if(slot < 0) {
+            memset(&wifi_config, 0, sizeof(wifi_config));
+            return api_error(request, "Selecione a rede principal, reserva 1 ou reserva 2.");
+        }
         if(!valid)
             return api_error(request, "Use SSID de até 32 bytes e senha de 8 a 63 bytes, em rede 2,4 GHz WPA2.");
 
-        bool queued = xQueueSend(wifi_queue, &wifi_config, 0) == pdTRUE;
-        memset(wifi_config.sta.password, 0, sizeof(wifi_config.sta.password));
+        const bool queued = slot ? save_backup(slot, wifi_config) : xQueueSend(wifi_queue, &wifi_config, 0) == pdTRUE;
+        memset(&wifi_config, 0, sizeof(wifi_config));
+        if(slot && !queued)
+            return api_error(request, "Não foi possível salvar a rede reserva.");
         if(!queued)
             return api_error(request, "Uma troca de rede já está em andamento. Aguarde.");
 
@@ -357,6 +447,7 @@ namespace {
         cJSON_AddBoolToObject(response, "accepted", true);
         return send_json(request, response);
     }
+
 
     // Uses a valid supplied epoch only while the device clock is invalid, an existing clock is left unchanged
     bool set_clock_if_missing(const cJSON *request_json) {
@@ -522,6 +613,12 @@ namespace {
         bool connected                = esp_wifi_sta_get_ap_info(&access_point) == ESP_OK;
         cJSON_AddBoolToObject(wifi, "connected", connected);
         cJSON_AddStringToObject(wifi, "ssid", connected ? reinterpret_cast<char *>(access_point.ssid):"");
+        cJSON_AddBoolToObject(wifi, "backup_saved", backup_saved[0].load());
+        cJSON_AddBoolToObject(wifi, "backup2_saved", backup_saved[1].load());
+        const unsigned active = active_network.load();
+        cJSON_AddBoolToObject(wifi, "using_backup", connected && active != 0);
+        if(connected)
+            cJSON_AddNumberToObject(wifi, "network_slot", active);
         cJSON_AddNumberToObject(wifi, "rssi", connected ? access_point.rssi:0);
         cJSON_AddBoolToObject(wifi, "busy", wifi_queue && uxQueueMessagesWaiting(wifi_queue) > 0);
         cJSON_AddItemToObject(response_json, "storage", park_history_status());
@@ -579,16 +676,18 @@ namespace {
     void network_event(void *, esp_event_base_t event_base, int32_t event_id, void *event_data) {
         if(network_sleeping.load())
             return;
-        if(event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START && configured)
-            esp_wifi_connect();
-        if(event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED && configured) {
+        if(event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START && wifi_configured.load())
+            schedule_reconnect();
+        if(event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED &&
+           wifi_configured.load() && !switching.load()) {
             auto event = static_cast<wifi_event_sta_disconnected_t *>(event_data);
             ESP_LOGW(TAG, "Wi-Fi disconnected (reason %u); retry in 3 seconds", event->reason);
-            esp_timer_stop(reconnect_timer);
-            esp_timer_start_once(reconnect_timer, 3000000);
+            ++connection_failures;
+            schedule_reconnect();
         }
         if(event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
             esp_timer_stop(reconnect_timer);
+            connection_failures.store(0);
             auto event = static_cast<ip_event_got_ip_t *>(event_data);
             // Initialize SNTP once, subsequent reconnects reuse it instead of creating duplicate synchronization state
             if(!clock_started) {
@@ -612,7 +711,10 @@ namespace {
         while(true) {
             // 1. Read the next serial character
             uint8_t received_char;
-            if(uart_read_bytes(UART_NUM_0, &received_char, 1, pdMS_TO_TICKS(500)) != 1)
+            int received = uart_read_bytes(UART_NUM_0, &received_char, 1, pdMS_TO_TICKS(20));
+            if(received != 1 && usb_serial_jtag_is_driver_installed())
+                received = usb_serial_jtag_read_bytes(&received_char, 1, pdMS_TO_TICKS(20));
+            if(received != 1)
                 continue;
 
             // 2. Accumulate a full command and reject oversized input
@@ -624,6 +726,9 @@ namespace {
                     overflow = true;
                 continue;
             }
+            // Accept both LF and CRLF terminals without keeping CR in exact-match commands.
+            if(command_length && command_line[command_length - 1] == '\r')
+                --command_length;
             command_line[command_length] = 0;
 
             // 3. Dispatch the command and send its response, keeping power commands before the busy check
@@ -653,38 +758,18 @@ namespace {
                 printf("\n@TIME_CONFIG {\"ok\":%s}\n", ok ? "true":"false");
                 fflush(stdout);
             } else if(!overflow && strncmp(command_line, "@WIFI ", 6) == 0) {
-                cJSON *json              = cJSON_Parse(command_line + 6);
-                const auto ssid_json     = cJSON_GetObjectItemCaseSensitive(json, "ssid");
-                const auto password_json = cJSON_GetObjectItemCaseSensitive(json, "password");
-
-                if(cJSON_IsString(ssid_json) && cJSON_IsString(password_json) && strlen(ssid_json->valuestring) > 0 &&
-                   strlen(ssid_json->valuestring) <= 32 && strlen(password_json->valuestring) >= 8 &&
-                   strlen(password_json->valuestring) <= 63) {
-                    wifi_config_t wifi_config = {};
-                    memcpy(wifi_config.sta.ssid, ssid_json->valuestring, strlen(ssid_json->valuestring));
-                    memcpy(wifi_config.sta.password, password_json->valuestring, strlen(password_json->valuestring));
-                    wifi_config.sta.threshold.authmode = WIFI_AUTH_WPA2_PSK;
-                    esp_timer_stop(reconnect_timer);
-                    configured = false;
-                    esp_wifi_disconnect();
-                    const esp_err_t status = esp_wifi_set_config(WIFI_IF_STA, &wifi_config);
-
-                    // Clear temporary copies, the Wi-Fi stack persists its own configuration in NVS
-                    memset(wifi_config.sta.password, 0, sizeof(wifi_config.sta.password));
-
-                    if(status == ESP_OK) {
-                        configured = true;
-                        esp_wifi_connect();
-                        printf("\n@WIFI_STATUS {\"configured\":true}\n");
-                    } else
-                        printf("\n@WIFI_STATUS {\"error\":\"Falha ao configurar Wi-Fi\"}\n");
-                } else
-                    printf("\n@WIFI_STATUS {\"error\":\"Use SSID de ate 32 bytes e senha WPA2 de 8 a 63 bytes\"}\n");
-
-                if(cJSON_IsString(password_json))
-                    memset(password_json->valuestring, 0, strlen(password_json->valuestring));
-
+                auto json = cJSON_Parse(command_line + 6);
+                wifi_config_t wifi_config{};
+                const int slot = requested_network(json);
+                const bool valid = parse_wifi(json, wifi_config);
                 cJSON_Delete(json);
+                const bool saved = valid && slot >= 0 && (slot ? save_backup(slot, wifi_config) : apply_primary(wifi_config));
+                memset(&wifi_config, 0, sizeof(wifi_config));
+                if(saved)
+                    printf("\n@WIFI_STATUS {\"configured\":true,\"backup\":%s,\"network_slot\":%d}\n",
+                           slot ? "true" : "false", slot);
+                else
+                    printf("\n@WIFI_STATUS {\"error\":\"Falha ao salvar Wi-Fi; confira a rede escolhida, o SSID e a senha WPA2\"}\n");
                 fflush(stdout);
             } else if(!overflow && strncmp(command_line, "@CLOUD ", 7) == 0) {
                 auto json             = cJSON_Parse(command_line + 7);
@@ -721,12 +806,15 @@ namespace {
                 auto network_interface      = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
                 wifi_ap_record_t access_point;
 
+                const char *saved = backup_saved[0].load() ? "true" : "false";
+                const char *saved2 = backup_saved[1].load() ? "true" : "false";
+                const unsigned active = active_network.load();
                 if(network_interface && esp_wifi_sta_get_ap_info(&access_point) == ESP_OK && esp_netif_get_ip_info(network_interface, &ip_info) == ESP_OK &&
                    ip_info.ip.addr) {
-                    printf("\n@WIFI_STATUS {\"connected\":true,\"url\":\"http://" IPSTR "/#%s\"}\n", IP2STR(&ip_info.ip),
-                           camera_access_token);
+                    printf("\n@WIFI_STATUS {\"connected\":true,\"backup_saved\":%s,\"backup2_saved\":%s,\"using_backup\":%s,\"network_slot\":%u,\"url\":\"http://" IPSTR "/#%s\"}\n",
+                           saved, saved2, active ? "true" : "false", active, IP2STR(&ip_info.ip), camera_access_token);
                 } else
-                    printf("\n@WIFI_STATUS {\"connected\":false}\n");
+                    printf("\n@WIFI_STATUS {\"connected\":false,\"backup_saved\":%s,\"backup2_saved\":%s}\n", saved, saved2);
                 fflush(stdout);
             }
 
@@ -794,12 +882,23 @@ bool wifi_preview_start() {
     snprintf(authorization, sizeof(authorization), "Bearer %s", camera_access_token);
 
     // 4. Read saved Wi-Fi credentials and configure reconnection and network events
-    wifi_config_t saved_wifi_config = {};
-
-    if(esp_wifi_get_config(WIFI_IF_STA, &saved_wifi_config) == ESP_OK)
-        configured = saved_wifi_config.sta.ssid[0] != 0;
-
-    memset(saved_wifi_config.sta.password, 0, sizeof(saved_wifi_config.sta.password));
+    wifi_mutex = xSemaphoreCreateMutex();
+    if(!wifi_mutex)
+        return false;
+    esp_wifi_get_config(WIFI_IF_STA, &networks[0]);
+    if(nvs_open("preview", NVS_READONLY, &nvs_handle) == ESP_OK) {
+        for(unsigned slot = 1; slot < network_count; ++slot) {
+            auto &station = networks[slot].sta;
+            size_t size = sizeof(station);
+            const bool saved = nvs_get_blob(nvs_handle, backup_keys[slot - 1], &station, &size) == ESP_OK &&
+                               size == sizeof(station) && station.ssid[0];
+            backup_saved[slot - 1].store(saved);
+            if(!saved)
+                networks[slot] = {};
+        }
+        nvs_close(nvs_handle);
+    }
+    wifi_configured.store(networks[0].sta.ssid[0] || select_network(1) || select_network(2));
     esp_timer_create_args_t reconnect_timer_config = {};
     reconnect_timer_config.callback                = reconnect;
     reconnect_timer_config.name                    = "wifi_reconnect";
@@ -812,6 +911,9 @@ bool wifi_preview_start() {
     // Stack size, handler count, timeouts, and routes below are project-specific settings
     httpd_config_t http_config    = HTTPD_DEFAULT_CONFIG();
     http_config.stack_size        = 12288;
+    // HTTP handlers do not need a DMA-capable stack. XIP/PSRAM support is enabled
+    // on this board; reserve internal RAM for camera/radio rather than HTTP locals.
+    http_config.task_caps         = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
     http_config.max_uri_handlers  = 20;
     http_config.lru_purge_enable  = true;
     http_config.send_wait_timeout = 2;
@@ -864,6 +966,10 @@ bool wifi_preview_start() {
     if(!uart_is_driver_installed(UART_NUM_0)) {
         ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 2048, 0, 0, nullptr, 0));
     }
+    if(!usb_serial_jtag_is_driver_installed()) {
+        usb_serial_jtag_driver_config_t usb_config = USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
+        ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb_config));
+    }
 
     if(xTaskCreate(provision_task, "WiFiConfig", 4096, nullptr, 2, nullptr) != pdPASS)
         return false;
@@ -871,8 +977,8 @@ bool wifi_preview_start() {
     // 8. Apply the radio power setting and connect when credentials are available
     ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
 
-    if(configured)
-        esp_wifi_connect();
+    if(wifi_configured.load())
+        schedule_reconnect();
 
     ESP_LOGI(TAG, "Wi-Fi preview ready; configuration available through the local page or USB console (2.4 GHz WPA2)");
     return true;
@@ -881,11 +987,13 @@ bool wifi_preview_start() {
 // Marks network shutdown, rejects a concurrent/pending Wi-Fi change, and stops the radio
 // Failure clears the shutdown flag so normal reconnection can continue
 bool wifi_preview_sleep() {
-    network_sleeping.store(true);
+    if(!wifi_mutex || xSemaphoreTake(wifi_mutex, 0) != pdTRUE)
+        return false;
     if(switching.load() || (wifi_queue && uxQueueMessagesWaiting(wifi_queue))) {
-        network_sleeping.store(false);
+        xSemaphoreGive(wifi_mutex);
         return false;
     }
+    network_sleeping.store(true);
 
     if(reconnect_timer)
         esp_timer_stop(reconnect_timer);
@@ -893,9 +1001,11 @@ bool wifi_preview_sleep() {
     const auto result = esp_wifi_stop();
     if(result != ESP_OK) {
         network_sleeping.store(false);
-        return false;
+        if(wifi_configured.load())
+            schedule_reconnect();
     }
-    return true;
+    xSemaphoreGive(wifi_mutex);
+    return result == ESP_OK;
 }
 
 // Reenables radio startup after cancelled sleep, normal network events resume connection handling

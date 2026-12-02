@@ -1,4 +1,4 @@
-// Tracks people and counts passages across the virtual lines
+// PC validation: original tracker with configurable absence tolerance and observed segment crossings.
 
 #pragma once
 #include <algorithm>
@@ -14,6 +14,8 @@ namespace park {
     struct Config {
         float first     = .40f, second = .60f;
         bool horizontal = false, reverse = false;
+        // Displacements across the secondary axis, with first/second measured at its center.
+        float slope = 0, slope_b = slope;
     };
 
     // One detection expressed as center coordinates and bounding-box dimensions, normalized to image size
@@ -32,6 +34,10 @@ namespace park {
         float width  = 0, height = 0;
         int origin   = 0, zone = 0, counted_state = 0;
         int64_t seen = 0, counted_at = -2000000;
+        bool crossed_a = false, crossed_b = false;
+        int initial_side = 0;
+        unsigned initial_hits = 0, stable_motion = 0;
+        int64_t initial_seen = 0;
     };
 
     // Diagnostic reasons describe track creation, confirmed passages, loss, capacity limits, and resets
@@ -39,7 +45,7 @@ namespace park {
         NEW_A = 1, NEW_B, NEW_MIDDLE,
         ENTRY, EXIT, RESUMED,
         LOST_A, LOST_B, LOST_MIDDLE, LOST_CROSSING,
-        FULL, RESET_TOTALS
+        FULL, RESET_TOTALS, SUSPECT_RESUME
     };
 
     // One diagnostic event: sequence orders the ring, id identifies the trajectory, and at is monotonic
@@ -58,6 +64,7 @@ namespace park {
         unsigned created = 0, expired = 0, resumed = 0, discarded = 0, frames = 0, empty_frames = 0;
         Event events[8];
         unsigned event_sequence = 0;
+        int64_t max_missing_us = 2000000;
 
         // Drops active trajectories while preserving totals, calibration, diagnostics, and the next ID
         void clear_tracks() {
@@ -117,7 +124,7 @@ namespace park {
 
             // Expire tracks missing for more than two seconds. Losing a track never invents an entry or exit
             for(auto &track : tracks) {
-                if(track.active && now - track.seen > 2000000) {
+                if(track.active && now - track.seen > max_missing_us) {
                     ++expired;
                     bool crossing = track.origin && !track.zone;
                     if(crossing)
@@ -208,7 +215,7 @@ namespace park {
 
         // Scores whether an observation belongs to an existing track: lower is better
         // Distance, predicted position, box shape, overlap, direction, and age discourage identity swaps
-        static float association_cost(const Track &track, const Observation &observation, int64_t now) {
+        float association_cost(const Track &track, const Observation &observation, int64_t now) const {
             const float elapsed_seconds          = (now - track.seen) / 1000000.f;
             const float gate                     = std::min(.40f, .30f + .10f * elapsed_seconds);
             float dx                             = observation.x - track.x, dy = observation.y - track.y;
@@ -224,7 +231,6 @@ namespace park {
             dy                                     = observation.y - py;
             const float predicted_distance_squared = dx * dx + dy * dy;
             float cost                             = (.25f * current_distance_squared + .45f * predicted_distance_squared) / (gate * gate);
-
             // Compare box size and intersection-over-union (IoU) when dimensions are available
             if(track.width > 0 && track.height > 0 && observation.width > 0 && observation.height > 0) {
                 const float width_ratio  = std::max(track.width, observation.width) / std::min(track.width, observation.width);
@@ -312,9 +318,44 @@ namespace park {
         // Updates position and velocity for a matched/new track, then advances its crossing state
         // A passage requires an established origin on one side and an observation on the other side
         void observe(Track &track, const Observation &observation, int64_t now) {
+            const float elapsed = (now-track.seen)/1000000.f;
+            const float speed = std::sqrt(track.vx*track.vx+track.vy*track.vy);
+            if(track.hits && elapsed > .35f && track.stable_motion >= 3 && speed > .05f) {
+                const float lateral = std::abs((observation.x-track.x)*track.vy-(observation.y-track.y)*track.vx)/speed;
+                const float size = (std::abs(track.vy)*std::max(track.width,observation.width)
+                    + std::abs(track.vx)*std::max(track.height,observation.height))/speed;
+                if(lateral > std::max(.035f,.75f*size)+.025f*elapsed) {
+                    // Diagnostic only: a hard rejection also fragmented valid return passages in V02.
+                    emit(track.id, SUSPECT_RESUME, now);
+                }
+            }
+            // Both endpoints are actual detections of this ID. No position is invented during a gap.
+            if(track.hits && track.origin) {
+                const float previous_axis = config.horizontal ? track.y : track.x;
+                const float previous_along = (config.horizontal ? track.x : track.y) - .5f;
+                const float axis = config.horizontal ? observation.y : observation.x;
+                const float along = (config.horizontal ? observation.x : observation.y) - .5f;
+                auto crosses = [&](float line, float slope) {
+                    const float before = previous_axis - line - slope * previous_along;
+                    const float after = axis - line - slope * along;
+                    return (before < 0 && after >= 0) || (before > 0 && after <= 0);
+                };
+                track.crossed_a |= crosses(config.first, config.slope);
+                track.crossed_b |= crosses(config.second, config.slope_b);
+            }
             // 1. Update velocity from the previous observation when its time interval is reliable
             if(track.hits) {
                 const float elapsed_seconds = (now - track.seen) / 1000000.f;
+                if(elapsed_seconds > .001f && elapsed_seconds < .35f) {
+                    const float dx=observation.x-track.x, dy=observation.y-track.y;
+                    const float norm=std::sqrt((dx*dx+dy*dy)*(track.vx*track.vx+track.vy*track.vy));
+                    if(norm > .00001f && (dx*track.vx+dy*track.vy)/norm > .8f)
+                        ++track.stable_motion;
+                    else
+                        track.stable_motion=0;
+                } else {
+                    track.stable_motion=0;
+                }
                 if(elapsed_seconds > .35f) {
                     ++resumed;
                     emit(track.id, RESUMED, now);
@@ -337,31 +378,45 @@ namespace park {
                 track.height = track.height > 0 ? .7f * track.height + .3f * observation.height:observation.height;
             }
             ++track.hits;
-
             // 3. Select the counting axis and classify the position as side A, middle band, or side B
-            float position = config.horizontal ? observation.y:observation.x;
+            const float position = config.horizontal ? observation.y : observation.x;
+            const float along = (config.horizontal ? observation.x : observation.y) - .5f;
             // A single observation outside each extreme is enough
             // Requiring two frames on each side discarded real crossings with intermittent AI
             int zone = 0;
-            if(position < config.first - .015f)
+            if(position < config.first + config.slope * along - .015f)
                 zone = -1;
-            else if(position > config.second + .015f)
+            else if(position > config.second + config.slope_b * along + .015f)
                 zone = 1;
 
             track.zone = zone;
 
             // 4. Establish an origin or count a completed side change, then update direction feedback
+            // Two consistent observations before the geometric line can establish an origin
+            // inside the hysteresis margin. A person first seen truly between lines stays unarmed.
+            if(!track.origin) {
+                int side = position < config.first + config.slope*along ? -1
+                    : position > config.second + config.slope_b*along ? 1 : 0;
+                if(side && side == track.initial_side && now-track.initial_seen <= 500000)
+                    ++track.initial_hits;
+                else
+                    track.initial_hits = side ? 1 : 0;
+                track.initial_side = side;
+                track.initial_seen = now;
+                if(zone || track.initial_hits >= 2)
+                    track.origin = zone ? zone : side;
+                track.crossed_a = track.crossed_b = false;
+                return;
+            }
             if(!zone)
                 return;
-
-            // A track first seen in the middle is unarmed until it reaches an outer side
-            if(!track.origin) {
-                track.origin = zone;
+            if(zone == track.origin) {
+                track.crossed_a = track.crossed_b = false;
                 return;
             }
             // A side change completes one passage. Moving origin to the new side prevents recounting stationary
             // people
-            if(zone != track.origin && track.hits >= 2) {
+            if(zone != track.origin && track.hits >= 2 && track.crossed_a && track.crossed_b) {
                 bool entering = track.origin == -1;
 
                 if(config.reverse)
@@ -372,6 +427,7 @@ namespace park {
                     ++exits;
 
                 track.origin        = zone;
+                track.crossed_a = track.crossed_b = false;
                 track.counted_at    = now;
                 track.counted_state = entering ? 5:6;
                 emit(track.id, entering ? ENTRY:EXIT, now);

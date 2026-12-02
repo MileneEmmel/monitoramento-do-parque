@@ -5,6 +5,9 @@
 set(srcs app_main.cpp frame_cap_pipeline.cpp counting_core_checks.cpp visitor_counter.cpp
          camera_preview.cpp wifi_preview.cpp park_history.cpp park_cloud.cpp
          pir_sensor.cpp park_power.cpp power_monitor.cpp)
+if(PARK_VIDEO_REPLAY)
+    list(APPEND srcs video_replay.cpp)
+endif()
 
 # Include directory setup from the original ESP-WHO example - Original logic preserved
 # Expose this directory so the application headers can be included by the component
@@ -22,9 +25,12 @@ set(detect_component ${DETECT_MODEL} espressif__${DETECT_MODEL})
 idf_component_register(SRCS ${srcs} INCLUDE_DIRS ${include_dirs} REQUIRES ${requires}
                        PRIV_REQUIRES esp_psram esp_timer espressif__esp_new_jpeg mbedtls
                                      esp_wifi esp_netif esp_event esp_http_server nvs_flash json esp_driver_uart
-                                     fatfs sdmmc esp_driver_sdmmc lwip esp_http_client esp-tls esp_driver_gpio)
+                                     fatfs sdmmc esp_driver_sdmmc lwip esp_http_client esp-tls esp_driver_gpio esp_driver_usb_serial_jtag)
 # Optional model dependency from the original ESP-WHO example - Original logic preserved
 idf_component_optional_requires(PUBLIC ${detect_component})
+if(PARK_VIDEO_REPLAY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE PARK_VIDEO_REPLAY)
+endif()
 
 # Resolve dashboard locations from the parent project rather than duplicating web files inside main
 get_filename_component(PARK_PUBLIC "${PARK_DASHBOARD_DIR}/public" ABSOLUTE)

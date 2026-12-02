@@ -7,6 +7,7 @@
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
+#include "nvs.h"
 #include "visitor_counter.hpp"
 #include "mbedtls/sha256.h"
 #include <algorithm>
@@ -33,6 +34,7 @@ namespace {
         "epoch,boot,uptime_ms,total_entries,total_exits,entries,exits,covered_seconds,kind,gap,storage_ok,checksum\n";
 
     SemaphoreHandle_t history_mutex = nullptr;
+    std::atomic<TaskHandle_t> history_task{nullptr};
 
     // Card state and baselines are protected by mutex, atomics expose short status reads to other tasks
     bool mounted = false, healthy = false, baseline = false, dated_baseline = false;
@@ -55,6 +57,29 @@ namespace {
         uint64_t total_e = 0, total_x = 0, e = 0, x = 0;
         char kind[16]    = {};
     };
+
+    Row pending;
+    bool has_pending = false;
+
+    // Preserve the exact row across a failed card write or interrupted shutdown.
+    bool save_pending(const Row &row) {
+        nvs_handle_t handle;
+        if(nvs_open("park_journal", NVS_READWRITE, &handle) != ESP_OK)
+            return false;
+        const bool saved = nvs_set_blob(handle, "pending_v1", &row, sizeof(row)) == ESP_OK && nvs_commit(handle) == ESP_OK;
+        nvs_close(handle);
+        return saved;
+    }
+
+    void load_pending() {
+        nvs_handle_t handle;
+        if(nvs_open("park_journal", NVS_READONLY, &handle) != ESP_OK)
+            return;
+        size_t size = sizeof(pending);
+        has_pending = nvs_get_blob(handle, "pending_v1", &pending, &size) == ESP_OK && size == sizeof(pending) &&
+                      (pending.e || pending.x || !strcmp(pending.kind, "reset"));
+        nvs_close(handle);
+    }
 
     // Computes a small FNV-1a integrity checksum for journal lines and cursor metadata, this is not authentication
     uint32_t checksum(const char *text) {
@@ -202,7 +227,7 @@ namespace {
     }
 
     // Appends a record only to a file with the expected header and flushes data through the filesystem before success
-    bool append(const Row &row) {
+    bool append(const Row &row, bool retry = false) {
         auto date  = row.epoch ? date_at(row.epoch):std::string("undated-") + std::to_string(boot);
         auto path  = std::string(HISTORY_DIR) + "/" + date + ".csv";
         FILE *file = fopen(path.c_str(), "a+");
@@ -212,25 +237,61 @@ namespace {
             error = "Não foi possível abrir o arquivo no microSD (" + std::string(strerror(error_code)) + ", código " + std::to_string(error_code) + ")";
             return false;
         }
-        rewind(file);
+        const auto line = encode(row);
         char header[256] = {};
-        if(fgets(header, sizeof(header), file)) {
-            if(strcmp(header, HEADER)) {
-                fclose(file);
-                error = "Arquivo incompatível na pasta park-monitor-v1; nada foi sobrescrito";
-                return false;
+        bool ok = fseek(file, 0, SEEK_END) == 0;
+        long size = ok ? ftell(file) : -1;
+        ok = size >= 0 && fseek(file, 0, SEEK_SET) == 0;
+        if(ok && size > 0) {
+            ok = fgets(header, sizeof(header), file) != nullptr;
+            if(ok && strcmp(header, HEADER)) {
+                // A power cut can leave only a prefix of the header in a new file.
+                if(size < static_cast<long>(strlen(HEADER)) && !strncmp(header, HEADER, size) &&
+                   ftruncate(fileno(file), 0) == 0) {
+                    size = 0;
+                } else {
+                    fclose(file);
+                    error = "Arquivo incompatível na pasta park-monitor-v1; nada foi sobrescrito";
+                    return false;
+                }
             }
-            fseek(file, -1, SEEK_END);
-            // Terminate a leftover partial line before appending, upload will still flag that malformed row instead of acknowledging it
-            if(fgetc(file) != '\n')
-                fputc('\n', file);
-        } else {
-            clearerr(file);
-            fputs(HEADER, file);
         }
-        fseek(file, 0, SEEK_END);
-        auto line = encode(row);
-        bool ok   = fwrite(line.data(), 1, line.size(), file) == line.size();
+
+        // Discard only an unterminated tail. Keeping it as a CSV row would block cloud upload.
+        if(ok && size > 0) {
+            char tail[384];
+            const long offset = std::max(static_cast<long>(strlen(HEADER)) - 1, size - static_cast<long>(sizeof(tail)));
+            ok = fseek(file, offset, SEEK_SET) == 0 && fread(tail, 1, size - offset, file) == size_t(size - offset);
+            if(ok && tail[size - offset - 1] != '\n') {
+                long boundary = size - offset - 1;
+                while(boundary >= 0 && tail[boundary] != '\n')
+                    --boundary;
+                ok = boundary >= 0 && ftruncate(fileno(file), offset + boundary + 1) == 0;
+                size = offset + boundary + 1;
+            }
+        }
+
+        // A write can reach the card before its acknowledgment reaches NVS.
+        bool present = false;
+        if(ok && retry && size >= static_cast<long>(strlen(HEADER) + line.size())) {
+            char tail[384];
+            const long start = size - static_cast<long>(line.size());
+            ok = fseek(file, start - 1, SEEK_SET) == 0;
+            if(ok) {
+                const int separator = fgetc(file);
+                ok = separator != EOF;
+                if(separator == '\n') {
+                    ok = fread(tail, 1, line.size(), file) == line.size();
+                    present = ok && !memcmp(tail, line.data(), line.size());
+                }
+            }
+        }
+        if(ok && !present) {
+            ok = fseek(file, 0, SEEK_END) == 0;
+            if(ok && size == 0)
+                ok = fputs(HEADER, file) >= 0;
+            ok = ok && fwrite(line.data(), 1, line.size(), file) == line.size();
+        }
         if(fflush(file) != 0 || fsync(fileno(file)) != 0)
             ok = false;
 
@@ -242,12 +303,48 @@ namespace {
         return ok;
     }
 
+    void record_written(const Row &row, int64_t captured_us) {
+        baseline = true;
+        previous_entries = row.total_e;
+        previous_exits = row.total_x;
+        previous_capture_us = captured_us;
+        last_write = row.epoch;
+        if(row.epoch)
+            dated_baseline = true;
+        if(row.e || row.x || !strcmp(row.kind, "reset"))
+            ++data_revision;
+    }
+
+    bool replay_pending() {
+        if(!has_pending)
+            return true;
+        if(!mounted || !append(pending, true))
+            return false;
+        // Keep the slot occupied until its acknowledgment is durable.
+        if(!save_pending(Row{})) {
+            error = "Registro gravado no microSD; falha ao confirmar na memória interna.";
+            return false;
+        }
+        if(pending.boot == boot)
+            record_written(pending, pending.uptime * 1000);
+        else
+            ++data_revision;
+        has_pending = false;
+        healthy = true;
+        reported_healthy.store(true);
+        error.clear();
+        return true;
+    }
+
     // Converts counter changes into journal deltas. The caller holds the journal mutex
     // Normal calls skip redundant samples, force requests a final checkpoint even without changed totals
     void capture_locked(bool force = false) {
         // 1. Check card availability and decide whether a sample is due
-        if(!mounted)
+        if(!replay_pending()) {
+            healthy = false;
+            reported_healthy.store(false);
             return;
+        }
 
         auto counter_snapshot = visitor_counter_snapshot();
         if(!counter_snapshot.ready)
@@ -302,39 +399,34 @@ namespace {
                 strcpy(row.kind, "baseline");
         }
 
-        // 4. Persist the record and publish the write result
-        healthy = append(row);
-        reported_healthy.store(healthy);
-
-        // 5. Update the baseline only after the write succeeds
-        // A failed write leaves unsaved deltas available for the next attempt
-        if(healthy) {
-            error.clear();
-            baseline            = true;
-            previous_entries    = counter_snapshot.entries;
-            previous_exits      = counter_snapshot.exits;
-            previous_capture_us = now_us;
-            last_write          = row.epoch;
-
-            if(row.epoch)
-                dated_baseline = true;
-            if(row.e || row.x || !strcmp(row.kind, "reset"))
-                ++data_revision;
+        // Stage movements before touching the card. Idle samples don't need the flash slot.
+        if(row.e || row.x || !strcmp(row.kind, "reset")) {
+            if(!save_pending(row)) {
+                error = "Não foi possível proteger a passagem na memória interna.";
+                healthy = false;
+            } else {
+                pending = row;
+                has_pending = true;
+                healthy = replay_pending();
+            }
+        } else if(mounted && (healthy = append(row))) {
+            record_written(row, now_us);
         }
-    }
 
+        reported_healthy.store(healthy);
+        if(healthy)
+            error.clear();
+    }
 
     // Finds the largest valid persisted totals in recognized file tails, then merges missing totals into the counter
     void restore_journal_floor() {
         // Read only file tails, not the complete history.
         // Monotonic totals have no public reset operation, legacy undated files also contain valid totals
-        uint64_t restored_entries = 0, restored_exits = 0;
-        auto *directory           = opendir(HISTORY_DIR);
+        uint64_t restored_entries = has_pending ? pending.total_e : 0;
+        uint64_t restored_exits = has_pending ? pending.total_x : 0;
+        auto *directory = mounted ? opendir(HISTORY_DIR) : nullptr;
 
-        if(!directory)
-            return;
-
-        while(auto *entry = readdir(directory)) {
+        while(auto *entry = directory ? readdir(directory) : nullptr) {
             const std::string name = entry->d_name;
             if(name.size() < 5 || name.substr(name.size() - 4) != ".csv" ||
                !(name.rfind("undated-", 0) == 0 || (name.size() == 14 && day_epoch(name.substr(0, 10)) >= 0)))
@@ -373,13 +465,12 @@ namespace {
             }
             fclose(file);
         }
-        closedir(directory);
-        const auto before_restore = visitor_counter_snapshot();
-        // Adjust the journal baseline by the restored amount so recovered history is not recorded as new movement
-        visitor_counter_restore(restored_entries, restored_exits);
-        const auto after_restore = visitor_counter_snapshot();
-        previous_entries        += after_restore.entries - before_restore.entries;
-        previous_exits          += after_restore.exits - before_restore.exits;
+        if(directory)
+            closedir(directory);
+        // Exclude only restored counts, including when the camera is detecting new passages concurrently.
+        const auto [added_entries, added_exits] = visitor_counter_restore(restored_entries, restored_exits);
+        previous_entries += added_entries;
+        previous_exits   += added_exits;
     }
 
     // Checks valid CSV round trips and rejects deliberately corrupted records before startup
@@ -435,21 +526,22 @@ namespace {
             if(mounted) {
                 card_mb = static_cast<unsigned>((uint64_t(card->csd.capacity) * card->csd.sector_size) / (1024 * 1024));
                 error.clear();
-                restore_journal_floor();
             } else
                 error = "Não foi possível criar a pasta park-monitor-v1 no microSD";
         } else
             error = std::string("microSD indisponível (") + esp_err_to_name(mount_status) + "). Use FAT/FAT32; nenhum arquivo foi apagado.";
 
         ESP_LOGI("PARK_SD", "Mount %s; capacity=%u MiB; formatting disabled", mounted ? "OK":"FAILED", card_mb);
-        if(mounted)
-            capture_locked(true);
+        load_pending();
+        restore_journal_floor();
+        capture_locked(true);
 
         initialized.store(true);
         xSemaphoreGive(history_mutex);
+        history_task.store(xTaskGetCurrentTaskHandle());
         while(true) {
             park_history_capture();
-            vTaskDelay(pdMS_TO_TICKS(park::settings::journal_poll_ms));
+            ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(park::settings::journal_poll_ms));
         }
     }
 } // namespace
@@ -471,6 +563,12 @@ bool park_history_start() {
     previous_capture_us         = esp_timer_get_time();
     baseline                    = true;
     return history_mutex && xTaskCreate(task, "ParkSD", 6144, nullptr, 1, nullptr) == pdPASS;
+}
+
+// Wake the journal worker without waiting for storage on the detection task.
+void park_history_notify_passage() {
+    if(auto worker = history_task.load())
+        xTaskNotifyGive(worker);
 }
 
 // Serializes a normal journal capture with report, cleanup, and cloud cursor operations
@@ -559,6 +657,7 @@ cJSON *park_history_status() {
     }
 
     cJSON_AddBoolToObject(status_json, "mounted", mounted);
+    cJSON_AddBoolToObject(status_json, "pending_flash", has_pending);
     cJSON_AddBoolToObject(status_json, "ok", healthy);
     cJSON_AddNumberToObject(status_json, "capacity_mb", card_mb);
     cJSON_AddStringToObject(status_json, "error", error.c_str());

@@ -9,6 +9,8 @@
 // Establishes a baseline and starts a background mount/capture task, true does not mean mounting has finished
 bool park_history_start();
 
+void park_history_notify_passage();
+
 // Captures changed totals or a due idle sample while holding the journal mutex internally
 void park_history_capture();
 

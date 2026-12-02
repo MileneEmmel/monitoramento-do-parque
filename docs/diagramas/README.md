@@ -1,6 +1,6 @@
 # Diagramas do monitoramento do parque
 
-Fontes editáveis em D2 e figuras exportadas para documentar a implementação atual. O conjunto usa TALA, fundo branco, verde-escuro para os elementos principais e verde-claro para os demais blocos. As cores não substituem os nomes, as condições ou os tipos de seta.
+Fontes editáveis em D2 e SVG para documentar a implementação atual. Os modelos em D2 usam TALA. As figuras têm fundo branco e usam os mesmos verdes para os elementos principais e os blocos de apoio. As conexões são identificadas por seus nomes, sinais ou tipos de seta.
 
 Os diagramas estruturais usam composição em paisagem. As duas sequências usam formato vertical, com o tempo avançando de cima para baixo. A visão geral ilustrada usa linhas e colunas de equipamentos, sem obrigação de uma faixa horizontal única. Nenhuma figura contém notas miúdas no rodapé: detalhes, ressalvas e referências ficam neste guia. O posicionamento dos blocos foi definido explicitamente onde necessário para preservar o alinhamento.
 
@@ -16,11 +16,12 @@ Os diagramas não alteram o firmware. A base de implementação desta revisão �
 | [03_sequencia_contagem.d2](03_sequencia_contagem.d2) | Captura, inferência, rastreamento e confirmação da passagem | 3.3 | 2.5 Arquitetura de software |
 | [04_sequencia_sono_e_nuvem.d2](04_sequencia_sono_e_nuvem.d2) | Fechamento, lotes, confirmação e sono | 3.3, cenário adicional | 2.5 Arquitetura de software |
 | [05_maquina_de_estados.d2](05_maquina_de_estados.d2) | Inicialização, monitoramento, recuperação e baixo consumo | 4 | 2.5 Arquitetura de software |
-| [06_arquitetura_hardware.d2](06_arquitetura_hardware.d2) | Componentes, alimentação, interfaces e pinos | 5 | 2.4 Arquitetura de hardware |
+| [06_arquitetura_hardware.d2](06_arquitetura_hardware.d2) | Blocos funcionais do hardware e fluxo de informação | 5 | 2.4.1 Diagrama de blocos do hardware |
 | [07_componentes_software.d2](07_componentes_software.d2) | Módulos da aplicação, ESP-WHO e interfaces web | Complementar | 2.5 Arquitetura de software |
 | [08_fluxograma_contagem.d2](08_fluxograma_contagem.d2) | Decisões usadas para confirmar uma passagem | Complementar | 2.5 ou 3.1 Implementação |
+| [09_interligacao_eletrica.svg](svg/09_interligacao_eletrica.svg) | Alimentação USB-C, conexões do PIR, sinais do conector da câmera e trilhas do slot microSD | 5 | 2.4.2 Diagrama elétrico de interligação dos módulos |
 
-Cada fonte numerada possui uma figura de mesmo nome em `svg/` e outra em `png/`. `_tema.d2` contém o estilo compartilhado: mantenha esse arquivo junto das fontes numeradas. Os atores do diagrama de casos de uso usam a silhueta nativa `person` do D2, com dimensões fixas e nomes externos para evitar distorção. Não há imagens externas de atores.
+Cada diagrama tem uma versão em `svg/` e outra em `png/`. O SVG da interligação elétrica é a própria fonte editável. `_tema.d2` contém o estilo compartilhado dos modelos em D2. Os atores do diagrama de casos de uso usam a silhueta nativa `person` do D2, com dimensões fixas e nomes externos.
 
 ### Visão geral ilustrada
 
@@ -30,7 +31,7 @@ A referência de composição é a Figura 1, na página 3 do exemplo de ar-condi
 
 As linhas mostram o movimento que aciona o PIR, a imagem capturada pela câmera, o processamento na ESP e o histórico de entradas e saídas. Uma linha comum se ramifica para a gravação no microSD e o envio por Wi-Fi, sem ligar diretamente os dois equipamentos. A ramificação representa o mesmo histórico, não duas fontes independentes: no código, a ESP primeiro grava no cartão, depois lê e envia esses registros à nuvem. O arquivo local contém campos técnicos adicionais, e o cartão não transmite dados sozinho. O quadro de trajetória A/B representa processamento dentro da própria ESP, não outro equipamento. O “+1” ilustra uma passagem confirmada entre os lados externos das linhas: não significa que cada pessoa detectada, cada pulso do PIR ou cada quadro gere uma contagem. A direção configurada determina se ela será entrada ou saída. O cartão pode agrupar várias passagens em um registro.
 
-O caminho tracejado representa acesso local à câmera e aos ajustes, que exige conectividade até a ESP acordada. O caminho pela nuvem representa o dashboard e o histórico; não transmite vídeo. Os detalhes elétricos e os protocolos ficam no diagrama de hardware e neste guia.
+O caminho tracejado representa acesso local à câmera e aos ajustes, que exige conectividade até a ESP acordada. O caminho pela nuvem representa o dashboard e o histórico; não transmite vídeo. Os pinos e as ligações estão no diagrama elétrico, e os protocolos estão descritos neste guia.
 
 O exercício também pede requisitos, particionamento HW/SW, casos de teste e matriz de rastreabilidade. Essas são entregas textuais ou tabulares; não são substituídas por estes diagramas. Este conjunto não preenche nem modifica o relatório DOCX original.
 
@@ -199,16 +200,16 @@ Não há vídeo nem IA durante o deep sleep. O PIR permanece alimentado. O marca
 ## Interfaces de hardware
 
 - **PIR por GPIO1:** sinal digital compatível com 3,3 V e pino RTC usado como fonte EXT0. O módulo é alimentado em 5 V e compartilha o GND da placa. O PIR não identifica exclusivamente seres humanos nem mede quantas pessoas passaram.
-- **Câmera por DVP:** barramento paralelo de 8 bits para os pixels, sinais de sincronismo e clock de sensor de 20 MHz. O barramento SCCB/I²C separado configura o sensor; não transporta o vídeo. Mapeamento desta Freenove: D0…D7 → GPIO11, 9, 8, 10, 12, 18, 17 e 16; VSYNC → GPIO6; HREF → GPIO7; PCLK → GPIO13; SDA → GPIO4; SCL → GPIO5; XCLK → GPIO15. Os oito pinos de dados ficam neste guia para não sobrecarregar a figura.
+- **Câmera por DVP:** barramento paralelo de 8 bits para os pixels, sinais de sincronismo e clock de sensor de 20 MHz. O barramento SCCB/I²C configura o sensor. O diagrama elétrico mostra D0 a D7 nos GPIO11, GPIO9, GPIO8, GPIO10, GPIO12, GPIO18, GPIO17 e GPIO16, além de VSYNC no GPIO6, HREF no GPIO7, PCLK no GPIO13, SDA no GPIO4, SCL no GPIO5 e XCLK no GPIO15.
 - **microSD por SDMMC:** modo de 1 bit, clock configurado em 20 MHz, pinos CMD38, CLK39 e D0=40. O driver utiliza DMA. O cartão armazena histórico e posição confirmada de envio; não é necessário gravar imagens.
 - **Wi-Fi:** transmite lotes por HTTPS para a nuvem. A prévia local usa HTTP com chave de acesso e exige conectividade até a rede da placa. O rádio não funciona durante o deep sleep.
-- **Alimentação:** entrada de 5 V na placa e alimentação do PIR com GND comum. A arquitetura omite o tipo de conector e os circuitos internos de regulação; não representa uma ligação de 5 V diretamente ao chip ESP32-S3. O desenho não dimensiona bateria, autonomia ou proteção elétrica. Deep sleep do microcontrolador não corta automaticamente a alimentação de todos os componentes.
+- **Alimentação:** entrada de 5 V pela USB-C da Freenove e alimentação do PIR pelo pino de 5 V da placa, com GND comum. Os blocos identificados como Freenove no diagrama elétrico correspondem à mesma placa. O desenho abrange os pontos de conexão do protótipo.
 
-O diagrama de blocos não substitui um esquemático de circuito, se esse for solicitado. Ele distingue os periféricos físicos do software mostrado no diagrama de componentes.
+O diagrama de blocos documenta as funções de cada componente. O diagrama elétrico documenta a interligação dos módulos e a pinagem correspondente ao firmware.
 
 ## Fontes e revisão
 
-### Conferência de consistência dos nove diagramas
+### Conferência de consistência dos diagramas
 
 | Diagrama | Conferência com o projeto |
 | --- | --- |
@@ -218,7 +219,8 @@ O diagrama de blocos não substitui um esquemático de circuito, se esse for sol
 | Sequência de contagem | Captura, inferência, callback, atualização de energia, rastreamento e contagem. Um quadro vazio não renova a atividade; uma caixa detectada não equivale automaticamente a uma passagem. |
 | Sequência de sono | Checkpoint, captura inicial, lotes com ACK, cursor confirmado, congelamento final, bloqueios, rádio desligado e fontes de despertar. É um cenário de sucesso delimitado, não a representação de todos os erros possíveis. |
 | Estados | Modo PIR é condição para dormir. O despertar só por timer pode seguir à sincronização sem iniciar a câmera. Boot comum tem carência de 120 s; recuperação de câmera tem tentativa limitada. |
-| Hardware | Pinos de câmera conferidos em `frame_cap_pipeline.cpp`; SDMMC de 1 bit a 20 MHz em `park_history.cpp`; GPIO1 e despertar EXT0 no PIR. Não há barramento SPI desenhado para o cartão. |
+| Blocos do hardware | Alimentação do conjunto, sinal de movimento do PIR, aquisição na câmera, processamento na ESP32-S3 e armazenamento no microSD. |
+| Interligação elétrica | Pinos da câmera conferidos em `frame_cap_pipeline.cpp`, SDMMC de 1 bit em `park_history.cpp` e GPIO1 em `pir_sensor.cpp`. |
 | Componentes | Originais ESP-WHO separados das adaptações da aplicação. Contagem inclui calibração e resumo em NVS; diário detalhado fica no microSD. Serviços locais e dashboard remoto são separados. |
 | Fluxograma | Origem fora da faixa, observação no lado oposto e ao menos dois pontos na trajetória. Não é obrigatório observar um quadro no meio da faixa. Ausência de associação não inventa entrada ou saída. |
 
